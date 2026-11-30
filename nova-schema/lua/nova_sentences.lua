@@ -1535,7 +1535,8 @@ local function func(input, env)
     for cand in input:iter() do
         local shown = cand
         -- 自定义短语（nova_phrases）排在第一位时不出树：面板显示普通列表，短语后面是拼音的候选。
-        if first and cand.type == "nova_phrase" then tokens = nil end
+        -- 英文单词（nova_en_dict）同理：词块树只认自然码音节，首位是英文时按普通列表显示。
+        if first and (cand.type == "nova_phrase" or cand.type == "nova_en") then tokens = nil end
         if first and env.tree_enabled then
             local tree = ""
             -- 首选停在一个不成立的音节前：后面全部当原样字母，前面照常出树。

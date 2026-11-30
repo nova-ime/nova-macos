@@ -26,6 +26,9 @@ switches:
   # 全拼没打完的音节也参与候选（m、muq、zhon）。默认关，设置里打开。
   - name: quanpin_partial
     states: [关, 开]
+  # 全拼直接打英文单词（iphone 出 iPhone），见 lua/nova_en_dict.lua。默认关，设置里打开。
+  - name: quanpin_english
+    states: [关, 开]
   # 全拼模糊音（只在全拼开关打开时生效）。nova_quanpin.lua 给音节附上同字节长的变体码，
   # nova_sentences.lua 查询时合并；开关在设置面板里改，默认关。
   - name: fuzzy_zcs
@@ -66,6 +69,8 @@ engine:
     - script_translator
     # 日期时间（orq、osj、oxq）、符号表（ofh、osx）和自定义短语（用户目录下的 nova_phrases.txt）。
     - lua_translator@*nova_phrases
+    # 全拼整串是英文单词时出英文候选（开关 quanpin_english），词库是 dicts/rime_ice.en*.dict.yaml。
+    - lua_translator@*nova_en_dict
   filters:
     - lua_filter@*nova_sentences
     # 用 GPT-2 决定哪些块标橙、第一备选是什么，见 nova-lm/nova_lm.cc。插件或模型缺失时原样放行。

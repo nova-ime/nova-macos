@@ -24,12 +24,14 @@ done
 scripts/fetch-model.sh
 LM="${NOVA_LM_DIR:-nova-lm/model}"
 (cd "$SS" && rm -rf build bopomofo* cangjie5* luna_* pinyin.yaml stroke* terra_* zhuyin.yaml essay.txt ./*.gram \
-  installation.yaml user.yaml lua nova_lm nova_aux nova_themes)
+  installation.yaml user.yaml lua nova_lm nova_aux nova_themes dicts)
 cp nova-schema/nova.schema.yaml nova-schema/default.yaml nova-schema/symbols.yaml nova-schema/symbols.custom.yaml \
   nova-schema/nova_lexicon.txt nova-schema/nova_quanpin.txt nova-schema/nova_shuangpin.txt nova-schema/nova_rare.txt \
   "$DICT/nova_wx.dict.yaml" "$DICT/nova_wx_jp.dict.yaml" "$SS/"
-mkdir -p "$SS/lua" "$SS/nova_lm" "$SS/nova_aux" "$SS/nova_themes"
+mkdir -p "$SS/lua" "$SS/nova_lm" "$SS/nova_aux" "$SS/nova_themes" "$SS/dicts"
 cp nova-schema/lua/*.lua "$SS/lua/"
+# 全拼直接打英文用的英文词表（lua/nova_en_dict.lua 读，不进 Rime 编译）。
+cp nova-schema/dicts/*.dict.yaml "$SS/dicts/"
 # 自带主题（sources/NovaTheme.swift 读）。Windows 安装包带的是同一份。
 cp nova-ui/themes/*.yaml "$SS/nova_themes/"
 # 换辅助码用的数据（sources/NovaAuxGen.swift 读）：词条表用 xz 压缩（39 MB → 11 MB），

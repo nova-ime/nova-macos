@@ -15,6 +15,7 @@
 - **跟得上手**：每按一个键约 4 毫秒（Apple 芯片 Mac）。
 - **打法齐全**：全拼，以及自然码、小鹤、微软、搜狗四种双拼。
 - **全拼更宽容（可选）**：打开「全拼补全」后，没打完韵母也出候选（`muq` → 目前）；支持平翘舌、前后鼻音、n/l、f/h、r/l 模糊音。
+- **全拼直接打英文（可选）**：打开「全拼英文」后，整串是英文单词时直接出英文候选（`iphone` → iPhone，`github` → GitHub），不用切换。
 
 **成绩**（详见[测试结果](#测试结果)）：在新闻、对话、小说、网页等 26 个领域的 6486 句里，Nova 逐键打出的整句有 80.6% 一字不差，国内一款知名开源输入法是 61.0%。在另外两款国内知名开源输入法各自公开的测试集上，Nova 的成绩也是最高的。
 
@@ -147,6 +148,7 @@ sudo rm -rf "/Library/Input Methods/NovaSquirrel.app"
 - 全角字符
 - 中文状态下用英文标点
 - 全拼补全（没打完的音节也出候选，默认关）
+- 全拼英文（整串是英文单词时出英文候选，默认关）
 - 模糊音（平翘舌、前后鼻音、n/l、f/h、r/l，只对全拼生效，默认关）
 
 高级用户可以在设置文件夹（`~/Library/NovaSquirrel`，设置窗口「高级」页可以打开）里新建 `nova.custom.yaml`，覆盖方案里的任何设置。改完点菜单里的「重新加载设置」。例如：
@@ -285,7 +287,7 @@ scripts/package-nova.sh              # 打 .pkg；设了 NOVA_NOTARY_PROFILE 时
 ## 限制
 
 - 只支持 Apple 芯片的 Mac。
-- 不支持中英混输。打英文要先按 Shift 切换，或者以大写字母开头。
+- 不支持中英混输。打英文要先按 Shift 切换，或者以大写字母开头；全拼打开「全拼英文」后可以直接打单个英文单词，但英文和拼音不能连在一段里打。
 - 每个词最多 36 个备选。正确的词不在里面时，只能改字母重打。
 - 没选过的词会随后面的字改写；想让某个词定下来，按数字选它一下。
 
@@ -297,6 +299,6 @@ scripts/package-nova.sh              # 打 .pkg；设了 NOVA_NOTARY_PROFILE 时
 - [ggml](https://github.com/ggml-org/ggml)（MIT）：在本机运行模型。
 - [jieba](https://github.com/fxsjy/jieba)（MIT）：分词词表。
 - [魔然](https://github.com/rimeinn/rime-moran)：`default.yaml` 的底子。
-- [雾凇拼音](https://github.com/iDvel/rime-ice)：搜狗双拼的键位规则。
+- [雾凇拼音](https://github.com/iDvel/rime-ice)（GPL-3.0）：搜狗双拼的键位规则；「全拼英文」用的英文词表（`nova-schema/dicts/rime_ice.en*.dict.yaml`）。
 
 许可证：[GPL-3.0](LICENSE.txt)。

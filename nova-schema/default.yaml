@@ -19,6 +19,7 @@ switcher:
     - sogou
     - quanpin
     - quanpin_partial
+    - quanpin_english
     - fuzzy_zcs
     - fuzzy_nasal
     - fuzzy_nl
