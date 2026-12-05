@@ -1,0 +1,12 @@
+/jidian_context.tsv
+/lua/*.so
+/wubi86_jidian.dict.yaml
+/wubi86_jidian_extra.dict.yaml
+/pinyin_simp.dict.yaml
+/pinyin_simp.schema.yaml
+/frontend/build/
+/glimmer-study/
+/english/bridge/target/
+/english/payload/lua/*.so
+/english/payload/lua/nova_glimmer_data/
+/quick-word/*.pkg

@@ -1,0 +1,10 @@
+Nova Glimmer English add-on 0.2.0, GPL-3.0-or-later.
+Glimmer upstream source: https://github.com/OpenFabrica/glimmer
+Revision c713cd85805db53fb587737ef534682d76b9b97f
+The Rust bridge calls glimmer-core, glimmer-lm and glimmer-dictionary.
+For a source build, create sibling directories glimmer-study and eng-port.
+Check out the above revision in glimmer-study. Put Cargo.toml, Cargo.lock and
+src/ under eng-port/bridge. Use cargo +1.96.0 rustc --release --lib with
+the link settings in build.sh. The package includes the original English word list, misspellings and n-gram model.
+See licenses/ for upstream data attribution.
+Run activate.rb disable as the current user to remove the Rime hooks.

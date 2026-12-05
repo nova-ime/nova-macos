@@ -1,0 +1,58 @@
+schema:
+  schema_id: nova_ai_wubi
+  name: Nova AI 五笔
+  version: "0.3.6.8"
+  dependencies: [pinyin_simp]
+switches:
+  - {name: ascii_mode, reset: 0, states: [中文, 西文]}
+  - {name: wubi_phrase_only, reset: 1, states: [自由组句, 单码加分号·其余组词]}
+  - {name: wubi_auto_split, reset: 1, states: [固定四码, 自动断码]}
+  - {name: wubi_ai, reset: 1, states: [词频, 本地GPT-2]}
+  - {name: wubi_live_menu, reset: 1, states: [彩色分块, 即时候选列表]}
+  - {name: wubi_striped, reset: 1, states: [原版状态配色, 分块交替配色]}
+  - {name: wubi_repair, reset: 1, states: [精确编码, 空码纠错]}
+  - {name: ascii_punct, states: [中文标点, 西文标点]}
+engine:
+  processors:
+    - lua_processor@*nova_wubi*keys
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+  filters: [lua_filter@*nova_wubi_panel]
+  segmentors: [ascii_segmentor, matcher, abc_segmentor, punct_segmentor, fallback_segmentor]
+  translators:
+    - punct_translator
+    - reverse_lookup_translator
+    - lua_translator@*nova_wubi
+speller:
+  alphabet: "abcdefghijklmnopqrstuvwxy;"
+  initials: abcdefghijklmnopqrstuvwxy
+  auto_select: false
+punctuator:
+  import_preset: default
+key_binder:
+  import_preset: default
+reverse_lookup:
+  dictionary: pinyin_simp
+  prefix: z
+  suffix: "'"
+  tips: 〔拼音〕
+recognizer:
+  import_preset: default
+  patterns:
+    uppercase: "(?!)"
+    wubi_mixed: "^[a-y;]*[`A-Z].*$"
+    reverse_lookup: "^z[a-z]*'?$"
+menu:
+  page_size: 9
+
+style:
+  inline_candidate: false
+  show_share: false
+nova_tree:
+  enabled: true

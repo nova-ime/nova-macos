@@ -1,0 +1,11 @@
+[package]
+name = "nova-glimmer-english"
+version = "0.2.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+glimmer-core = {path="../../glimmer-study/crates/glimmer-core"}
+glimmer-lm = {path="../../glimmer-study/crates/glimmer-lm"}
+glimmer-dictionary = {path="../../glimmer-study/crates/glimmer-dictionary"}
