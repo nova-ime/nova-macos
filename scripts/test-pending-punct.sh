@@ -4,6 +4,7 @@
 #   2. 打开：nihk , nihk ! 空格 -> 一次上屏「你好，你好！」，中途不上屏；
 #   3. 只剩暂存时退格撤回上一次暂存，回到「nihk」继续改；Esc 全部清掉、不上屏；
 #      全拼 / 小鹤退格删空当前分句时只删这一句，暂存前文保留（nova-windows#37）；
+#      只剩暂存时小键盘 Enter 和主键盘回车一样上屏（nova-windows#42）；
 #   4. 有暂存时切英文（ascii_mode），暂存内容照常上屏，不丢。
 # 不碰 ~/Library/NovaSquirrel，独立临时目录，退出即清理。
 set -euo pipefail
@@ -135,6 +136,25 @@ int main(int argc, char** argv) {
   key(0xff08);
   expect("flypy_bs_keeps_prefix", prop("nova_pending_prefix"), "你好，");
   expect("flypy_bs_input_empty", input(), "");
+  // 3e. 只剩暂存时按小键盘 Enter：和主键盘回车一样上屏暂存内容，不漏给应用（nova-windows#42）。
+  reset(dir.c_str(), "10");
+  keys("nihk,");
+  key(0xff8d);
+  expect("kp_enter_commits_prefix", commits, "你好，");
+  expect("kp_enter_prefix_cleared", prop("nova_pending_prefix"), "");
+  //     只剩暂存时小键盘数字和主键盘数字一样：上屏、暂存、键吃没吃掉都一致（不吞掉主键盘会漏给应用的键）。
+  reset(dir.c_str(), "11");
+  keys("nihk,");
+  const bool main1 = api->process_key(sid, '1', 0);
+  { RIME_STRUCT(RimeCommit, c1); if (api->get_commit(sid, &c1)) { if (c1.text) commits += c1.text; api->free_commit(&c1); } }
+  const std::string main1_commit = commits, main1_prefix = prop("nova_pending_prefix");
+  reset(dir.c_str(), "12");
+  keys("nihk,");
+  const bool kp1 = api->process_key(sid, 0xffb1, 0);
+  { RIME_STRUCT(RimeCommit, c2); if (api->get_commit(sid, &c2)) { if (c2.text) commits += c2.text; api->free_commit(&c2); } }
+  expect("kp1_eaten_same_as_main1", kp1 ? "eaten" : "passed", main1 ? "eaten" : "passed");
+  expect("kp1_commit_same_as_main1", commits, main1_commit);
+  expect("kp1_prefix_same_as_main1", prop("nova_pending_prefix"), main1_prefix);
 
   // 4. 切英文：暂存照常上屏。
   reset(dir.c_str(), "5");
