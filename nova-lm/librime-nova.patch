@@ -278,13 +278,13 @@ index ec840a3..d990c4c 100644
 +  }
 +  return preedit;
  }
-
+ 
  bool Context::IsComposing() const {
 -  return !input_.empty() || !composition_.empty();
 +  return !input_.empty() || !composition_.empty() ||
 +         !get_property("nova_pending_prefix").empty();
  }
-
+ 
  bool Context::HasMenu() const {
 @@ -104,6 +177,7 @@ bool Context::DeleteInput(size_t len) {
  }
@@ -313,7 +313,7 @@ index 4a54f64..120f8cc 100644
 +++ b/src/rime/engine.cc
 @@ -242,6 +242,11 @@ void ConcreteEngine::FormatText(string* text) {
  }
-
+ 
  void ConcreteEngine::CommitText(string text) {
 +  const string pending = context_->get_property("nova_pending_prefix");
 +  if (!pending.empty()) {
