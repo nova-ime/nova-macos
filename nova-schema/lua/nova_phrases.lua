@@ -316,6 +316,15 @@ local function func(input, seg, env)
         return
     end
     if not seg:has_tag("abc") then return end
+    -- 全拼、别家双拼在引擎里已换成自然码，短语要按用户打的字母（nova_qp_raw）匹配，
+    -- 不然全拼 nihao 会出编码 nihk 的短语（nova-windows#41）。nova_qp_raw 是整串输入的字母，
+    -- 只有这一段就是整串输入时才对得上；只占一部分（前面已选过字）时不出短语。
+    local ctx = env.engine.context
+    local raw = ctx:get_property("nova_qp_raw") or ""
+    if raw ~= "" then
+        if seg.start ~= 0 or seg._end ~= #(ctx.input or input) then return end
+        input = raw
+    end
     load_phrases(env)
     load_plugin_phrases(env)
     load_plugin_symbols(env)

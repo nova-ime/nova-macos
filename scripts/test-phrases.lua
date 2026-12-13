@@ -228,5 +228,22 @@ do
     assert(phrases.is_symbol_code(context, "osj"), "invalid lead value falls back to o")
 end
 
+-- 全拼、别家双拼：短语按用户打的字母（nova_qp_raw）匹配，不按引擎里换算后的自然码（nova-windows#41）。
+do
+    write_file(user_dir .. "/nova_phrases.txt", "短语甲\tnihao\n短语乙\tnihk\n短语丙\txy\n短语丁\txing\n")
+    context:set_property("nova_phrases_reload", "1")
+    local function query_raw(input, raw)
+        context:set_property("nova_qp_raw", raw)
+        local got = query(input)
+        context:set_property("nova_qp_raw", "")
+        return got
+    end
+    assert_list(query_raw("nihk", "nihao"), { "短语甲" }, "quanpin nihao matches typed letters")
+    assert_list(query_raw("xy", "xing"), { "短语丁" }, "quanpin xing matches typed letters")
+    assert_list(query_raw("xVyV", "xy"), { "短语丙" }, "quanpin abbreviation xy matches typed letters")
+    assert_list(query_raw("nihk", "nihc"), {}, "xiaohe nihc does not fire the phrase coded nihk")
+    assert_list(query("nihk"), { "短语乙" }, "zrm (no raw) still matches input")
+end
+
 os.execute(string.format('rm -rf "%s"', tmp_root))
 print("PASS all phrase plugin tests")
