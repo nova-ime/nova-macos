@@ -889,6 +889,11 @@ local function publish(env, ctx)
     end
     ctx:set_property("nova_qp_raw", concat(units, "raw"))
     ctx:set_property("nova_qp_map", table.concat(map, ","))
+    -- 最后一个单元只占一个编码字母时，它打的字母（nihaozho 的 zho 是 v）：空格部分上屏后按原样重新打
+    -- （nova_tree_keys.commit_before_pending，nova-windows#39）。占多个编码字母（中间删过字母的乱码 iba）时为空。
+    local last = units[#units]
+    local tail = last and #last.code == 1 and last.raw or ""
+    if (ctx:get_property("nova_qp_last") or "") ~= tail then ctx:set_property("nova_qp_last", tail) end
     local raw_cursor, focused, cursor = raw_cursor_of(ctx, units, #(env.code or ctx.input))
     ctx:set_property("nova_qp_caret", focused and (raw_cursor .. ":" .. cursor) or "")
     -- 末尾单键简拼（双拼简拼混输）：最后一个单元是单独一个声母键、紧跟在完整音节后面（tadk + l）。
@@ -950,6 +955,7 @@ local function reset(env, ctx)
     if (ctx:get_property("nova_qp_raw") or "") ~= "" then
         ctx:set_property("nova_qp_raw", "")
         ctx:set_property("nova_qp_map", "")
+        ctx:set_property("nova_qp_last", "")
     end
     if (ctx:get_property("nova_qp_caret") or "") ~= "" then ctx:set_property("nova_qp_caret", "") end
     if (ctx:get_property("nova_qp_click") or "") ~= "" then ctx:set_property("nova_qp_click", "") end

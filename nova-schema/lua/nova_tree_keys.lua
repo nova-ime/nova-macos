@@ -913,9 +913,21 @@ local function pending_letter(input)
     end
 end
 
+-- 全拼、别家双拼：内部编码最后一个字母对应的那段打的字母（nihaozho 的 zho），由 nova_quanpin 在
+-- nova_qp_last 发布；最后一个单元占多个编码字母（中间删过字母的乱码）时为空，没有时返回 nil。
+local function raw_tail(ctx)
+    if (ctx:get_property("nova_qp_raw") or "") == "" then return nil end
+    local tail = ctx:get_property("nova_qp_last") or ""
+    if not tail:match("^%a+$") then return nil end
+    return tail
+end
+
 -- 空格：末尾有半个音节、但树没有覆盖它时（双拼，或全拼树建失败），完整的部分直接上屏，
 -- 半个音节留下继续输入。全拼正常时树的首选覆盖整个输入，走不到这里。
 -- Rime 默认只确认前面那段、不上屏，后面那个字母自成一段，必须补全它整句才能上屏。
+-- 全拼、别家双拼留下的是用户打的那几个字母（nihaozho 留 zho），上屏后按原样重新打一遍，
+-- 和直接打这几个字母完全一样；只放回一个内部编码字母的话，nova_quanpin 只能反推，
+-- u 会变成 sh、zho 只剩 zh（nova-windows#39）。
 local function commit_before_pending(env, seg)
     local ctx = env.engine.context
     if seg._start ~= 0 or seg.selected_index > 0 then return false end
@@ -924,9 +936,14 @@ local function commit_before_pending(env, seg)
     local top = seg.menu:get_candidate_at(0)
     if not top or top._end ~= seg._end - 1 then return false end
     local text = top.text
+    local tail = raw_tail(ctx)
     ctx:pop_input(1)
     commit_alternative(env, ctx.composition:back(), text)
-    ctx:push_input(letter)
+    if tail then
+        for ch in tail:gmatch(".") do env.engine:process_key(KeyEvent(ch)) end
+    else
+        ctx:push_input(letter)
+    end
     return true
 end
 
