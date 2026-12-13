@@ -168,6 +168,7 @@ enum MarketplaceError: LocalizedError {
 
 final class MarketplaceClient {
   static let registryURLKey = "NovaPluginRegistryURL"
+  static let lastBaseKey = "NovaPluginRegistryLastBase"
   static let defaultMirrors = [
     "https://raw.githubusercontent.com/nova-ime/nova-plugins/main",
     "https://cdn.jsdelivr.net/gh/nova-ime/nova-plugins@main",
@@ -199,9 +200,22 @@ final class MarketplaceClient {
     }
   }
 
+  var lastSucceededBase: String {
+    get { (defaults.string(forKey: Self.lastBaseKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    set {
+      let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.isEmpty {
+        defaults.removeObject(forKey: Self.lastBaseKey)
+      } else {
+        defaults.set(trimmed, forKey: Self.lastBaseKey)
+      }
+      defaults.synchronize()
+    }
+  }
+
   private func makeSession(delegate: URLSessionDelegate? = nil) -> URLSession {
     let config = URLSessionConfiguration.ephemeral
-    config.timeoutIntervalForRequest = 8
+    config.timeoutIntervalForRequest = 5
     config.timeoutIntervalForResource = 120
     config.requestCachePolicy = .reloadIgnoringLocalCacheData
     return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
@@ -215,6 +229,11 @@ final class MarketplaceClient {
         throw MarketplaceError.invalidRegistryURL(custom)
       }
       list.append(parsed)
+    }
+    let last = lastSucceededBase
+    if !last.isEmpty, Self.defaultMirrors.contains(last),
+       let ep = Self.parseEndpoint(last), !list.contains(where: { $0.registryURL == ep.registryURL }) {
+      list.append(ep)
     }
     for mirror in Self.defaultMirrors {
       if let ep = Self.parseEndpoint(mirror), !list.contains(where: { $0.registryURL == ep.registryURL }) {
@@ -264,7 +283,7 @@ final class MarketplaceClient {
       redirectDelegate.reset()
       do {
         var req = URLRequest(url: ep.registryURL)
-        req.timeoutInterval = 8
+        req.timeoutInterval = 5
         req.cachePolicy = .reloadIgnoringLocalCacheData
         let (asyncBytes, response) = try await session.bytes(for: req, delegate: redirectDelegate)
         if let blocked = redirectDelegate.takeBlockedReason() {
@@ -294,6 +313,9 @@ final class MarketplaceClient {
         }
         let decoded = try JSONDecoder().decode(MarketRegistry.self, from: data)
         succeededBase = ep.baseURL
+        if Self.defaultMirrors.contains(ep.baseURL) {
+          lastSucceededBase = ep.baseURL
+        }
         return (decoded, ep.baseURL)
       } catch {
         let host = ep.registryURL.host ?? ep.registryURL.lastPathComponent

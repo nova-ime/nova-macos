@@ -1402,7 +1402,107 @@ enum NovaPlugins {
     return true
   }
 
+  private struct MemCacheEntry {
+    let stamp: String
+    let plugin: NovaPlugin
+  }
+  private static let scanCacheLock = NSLock()
+  private static var memScanCache = [String: MemCacheEntry]()
+
+  /// 插件目录指纹：每一项的名字、类型、大小、修改时间；有一项变了就重新核对。
+  static func folderStamp(_ dir: URL) -> String? {
+    let fm = FileManager.default
+    guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return nil }
+    var items = [String]()
+    for name in names.sorted() {
+      let path = dir.appendingPathComponent(name).path
+      guard let attrs = try? fm.attributesOfItem(atPath: path) else { return nil }
+      let type = (attrs[.type] as? FileAttributeType)?.rawValue ?? ""
+      if type == FileAttributeType.typeRegular.rawValue {
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? -1
+        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        items.append("\(name)\t\(type)\t\(size)\t\(Int64(mtime * 1_000_000))")
+      } else {
+        items.append("\(name)\t\(type)")
+      }
+    }
+    return items.joined(separator: "\n")
+  }
+
+  static func loadDiskScanCache(_ cacheURL: URL?, novaVersion: String) -> [String: String] {
+    guard let cacheURL, let text = try? String(contentsOf: cacheURL, encoding: .utf8) else { return [:] }
+    var out = [String: String]()
+    for raw in text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+      let parts = raw.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+      if parts.count == 3, String(parts[0]) == novaVersion {
+        out[String(parts[1])] = String(parts[2])
+      }
+    }
+    return out
+  }
+
+  static func saveDiskScanCache(_ cacheURL: URL?, entries: [String: String], novaVersion: String) {
+    guard let cacheURL else { return }
+    var lines = [String]()
+    for k in entries.keys.sorted() {
+      if let v = entries[k] { lines.append("\(novaVersion)\t\(k)\t\(v)") }
+    }
+    let body = lines.joined(separator: "\n") + (lines.isEmpty ? "" : "\n")
+    try? body.write(to: cacheURL, atomically: true, encoding: .utf8)
+  }
+
+  private static func buildPlugin(name: String, dir: URL, builtin: Bool, manifest m: NovaManifest,
+                                  problems: [String], files: [String: Data]?) -> NovaPlugin {
+    var plugin = NovaPlugin(id: name, type: m["type"] ?? "", name: m["name"] ?? name, version: m["version"] ?? "",
+                            author: m["author"] ?? "", license: m["license"] ?? "", homepage: m["homepage"] ?? "",
+                            source: m["source"] ?? "", description: m["description"] ?? "",
+                            label: m["label"] ?? m["name"] ?? name, url: dir, builtin: builtin)
+    let readmeData: Data? = files?["README.md"] ?? (try? Data(contentsOf: dir.appendingPathComponent("README.md")))
+    if let readmeData, readmeData.count <= NovaPluginCheck.readmeMaxBytes,
+       var readmeText = String(data: readmeData, encoding: .utf8) {
+      if readmeText.hasPrefix("\u{FEFF}") { readmeText.removeFirst() }
+      plugin.readme = readmeText
+    }
+    plugin.settings = NovaPluginSetting.parseAll(from: m)
+    if plugin.type == "model" {
+      plugin.modelArch = m["arch"] ?? "gpt2"
+      plugin.modelRole = (m["role"] == "reranker") ? "reranker" : "primary"
+      plugin.modelTau = m["tau"] ?? ""
+      plugin.modelRepickTau = m["repick_tau"] ?? ""
+      plugin.modelRerankerWeight = m["reranker_weight"] ?? ""
+      if let data = files?["model.gguf"] {
+        plugin.modelSizeBytes = Int64(data.count)
+      } else if let attrs = try? FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent("model.gguf").path),
+                let sz = attrs[.size] as? NSNumber {
+        plugin.modelSizeBytes = sz.int64Value
+      }
+      if let evalMap = m.maps["eval"] {
+        var parts = [String]()
+        if let d = evalMap["dataset"], !d.isEmpty { parts.append(d) }
+        if let e = evalMap["exact"], !e.isEmpty { parts.append("exact \(e)") }
+        if let s = evalMap["strict"], !s.isEmpty { parts.append("strict \(s)") }
+        plugin.modelEval = parts.joined(separator: " · ")
+      }
+    }
+    plugin.problems = problems
+    return plugin
+  }
+
+  /// 命中持久化缓存时仅读 manifest.yaml + README.md + stat，跳过大模型 SHA-256。
+  private static func loadPluginFast(name: String, dir: URL, builtin: Bool) -> NovaPlugin? {
+    let manifestURL = dir.appendingPathComponent("manifest.yaml")
+    guard let text = (try? Data(contentsOf: manifestURL)).flatMap({ String(data: $0, encoding: .utf8) }) else {
+      return nil
+    }
+    let (m, parseErrors) = NovaManifest.parse(text)
+    guard parseErrors.isEmpty else { return nil }
+    return buildPlugin(name: name, dir: dir, builtin: builtin, manifest: m, problems: [], files: nil)
+  }
+
   static func scan(builtin: URL?, user: URL?, novaVersion: String = NovaPluginCheck.novaVersion) -> [NovaPlugin] {
+    let cacheURL = user?.appendingPathComponent(".scan_cache.tsv")
+    var diskCache = loadDiskScanCache(cacheURL, novaVersion: novaVersion)
+    var diskDirty = false
     var byID = [String: NovaPlugin]()
     for (root, isBuiltin) in [(builtin, true), (user, false)] {
       guard let root, let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { continue }
@@ -1410,44 +1510,55 @@ enum NovaPlugins {
         let dir = root.appendingPathComponent(name, isDirectory: true)
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { continue }
-        var (files, text, readErrors) = readFolder(dir)
-        guard var text else { continue }
-        if !isBuiltin, migrateLegacyAux(files: &files, manifestText: &text) {
-          let fm = FileManager.default
-          let oldURL = dir.appendingPathComponent("aux.tsv"), newURL = dir.appendingPathComponent("codes.tsv")
-          if (try? fm.moveItem(at: oldURL, to: newURL)) != nil {
-            try? text.write(to: dir.appendingPathComponent("manifest.yaml"), atomically: true, encoding: .utf8)
+        let cacheKey = "\(isBuiltin ? "b" : "u"):\(dir.path)"
+        let stamp = folderStamp(dir)
+        let stampHash = stamp.map { NovaPluginCheck.sha256(Data($0.utf8)) }
+        var loaded: NovaPlugin?
+        if let stamp {
+          scanCacheLock.lock()
+          if let hit = memScanCache["\(novaVersion)|\(cacheKey)"], hit.stamp == stamp {
+            loaded = hit.plugin
+          }
+          scanCacheLock.unlock()
+        }
+        if loaded == nil, let stamp, let stampHash, diskCache[cacheKey] == stampHash {
+          if let fast = loadPluginFast(name: name, dir: dir, builtin: isBuiltin), folderStamp(dir) == stamp {
+            loaded = fast
+            scanCacheLock.lock()
+            memScanCache["\(novaVersion)|\(cacheKey)"] = MemCacheEntry(stamp: stamp, plugin: fast)
+            scanCacheLock.unlock()
           }
         }
-        let check = NovaPluginCheck(files: files, manifestText: text, folderName: name, syllables: nil, base: nil,
-                                    novaVersion: novaVersion)
-        let m = check.manifest
-        var plugin = NovaPlugin(id: name, type: m["type"] ?? "", name: m["name"] ?? name, version: m["version"] ?? "",
-                                author: m["author"] ?? "", license: m["license"] ?? "", homepage: m["homepage"] ?? "",
-                                source: m["source"] ?? "", description: m["description"] ?? "",
-                                label: m["label"] ?? m["name"] ?? name, url: dir, builtin: isBuiltin)
-        if let readmeData = files["README.md"], readmeData.count <= NovaPluginCheck.readmeMaxBytes,
-           var readmeText = String(data: readmeData, encoding: .utf8) {
-          if readmeText.hasPrefix("\u{FEFF}") { readmeText.removeFirst() }
-          plugin.readme = readmeText
-        }
-        plugin.settings = NovaPluginSetting.parseAll(from: m)
-        if plugin.type == "model" {
-          plugin.modelArch = m["arch"] ?? "gpt2"
-          plugin.modelRole = (m["role"] == "reranker") ? "reranker" : "primary"
-          plugin.modelTau = m["tau"] ?? ""
-          plugin.modelRepickTau = m["repick_tau"] ?? ""
-          plugin.modelRerankerWeight = m["reranker_weight"] ?? ""
-          plugin.modelSizeBytes = Int64(files["model.gguf"]?.count ?? 0)
-          if let evalMap = m.maps["eval"] {
-            var parts = [String]()
-            if let d = evalMap["dataset"], !d.isEmpty { parts.append(d) }
-            if let e = evalMap["exact"], !e.isEmpty { parts.append("exact \(e)") }
-            if let s = evalMap["strict"], !s.isEmpty { parts.append("strict \(s)") }
-            plugin.modelEval = parts.joined(separator: " · ")
+        if loaded == nil {
+          var (files, text, readErrors) = readFolder(dir)
+          guard var text else { continue }
+          if !isBuiltin, migrateLegacyAux(files: &files, manifestText: &text) {
+            let fm = FileManager.default
+            let oldURL = dir.appendingPathComponent("aux.tsv"), newURL = dir.appendingPathComponent("codes.tsv")
+            if (try? fm.moveItem(at: oldURL, to: newURL)) != nil {
+              try? text.write(to: dir.appendingPathComponent("manifest.yaml"), atomically: true, encoding: .utf8)
+            }
+          }
+          let check = NovaPluginCheck(files: files, manifestText: text, folderName: name, syllables: nil, base: nil,
+                                      novaVersion: novaVersion)
+          let p = buildPlugin(name: name, dir: dir, builtin: isBuiltin, manifest: check.manifest,
+                              problems: readErrors + check.errors, files: files)
+          loaded = p
+          if let stamp, let stampHash, folderStamp(dir) == stamp {
+            scanCacheLock.lock()
+            memScanCache["\(novaVersion)|\(cacheKey)"] = MemCacheEntry(stamp: stamp, plugin: p)
+            scanCacheLock.unlock()
+            if p.usable {
+              if diskCache[cacheKey] != stampHash {
+                diskCache[cacheKey] = stampHash
+                diskDirty = true
+              }
+            } else if diskCache.removeValue(forKey: cacheKey) != nil {
+              diskDirty = true
+            }
           }
         }
-        plugin.problems = readErrors + check.errors
+        guard var plugin = loaded else { continue }
         if !isBuiltin, let old = byID[name], old.builtin {
           // 内置插件改不了类型：同 id 不同类型的用户插件不用。
           if old.type != plugin.type {
@@ -1459,6 +1570,9 @@ enum NovaPlugins {
         }
         byID[name] = plugin
       }
+    }
+    if diskDirty {
+      saveDiskScanCache(cacheURL, entries: diskCache, novaVersion: novaVersion)
     }
     return byID.values.sorted { a, b in
       let ia = builtinOrder.firstIndex(of: a.id) ?? Int.max, ib = builtinOrder.firstIndex(of: b.id) ?? Int.max
