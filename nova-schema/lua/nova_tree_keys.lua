@@ -1259,6 +1259,16 @@ local function func(key, env)
         local chosen, alt = find_choice(blocks, focus, idx)
         -- ; 没有可选的备选时照常是标点。
         if not alt and code == SEMICOLON and action ~= "select_num" then return 2 end
+        -- 没有这个编号、也没聚焦词块时，数字接在打的字母后面原样留下（邮箱用户名 test123@，nova-windows#40），
+        -- 不再吞掉。有编号时照常选备选。nova_raw_keys 要 nova_quanpin，nova_quanpin 要本模块，只能用到时再 require。
+        if not alt and not focus and action ~= "select_num" and code >= 0x31 and code <= 0x39 then
+            local raw_keys = require("nova_raw_keys")
+            local typed = raw_keys.typed_letters(ctx)
+            if typed then
+                raw_keys.enter_raw(ctx, typed .. string.char(code))
+                return 1
+            end
+        end
         -- 没有这个编号时吞掉，否则选中的是面板上看不到的候选。
         if alt then choose(env, seg, blocks, chosen, alt) end
         return 1

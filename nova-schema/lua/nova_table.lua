@@ -435,10 +435,12 @@ local function build_tree(groups, words, chosen, focus)
 end
 
 -- Segmentor: 形码模式下把整段编码标成 nova_table，不进拼音 script_translator。
+-- 不是形码时顺带标邮箱用户名的原样字母串（nova_raw_keys.seg，nova-windows#40）：这是 matcher 前面
+-- 唯一的 Lua segmentor，放这里不用改方案的 segmentors。
 function M.seg(segmentation, env)
     local ctx = env.engine.context
     local st = state_for(ctx)
-    if not st then return true end
+    if not st then return require("nova_raw_keys").seg(segmentation, env) end
     local input = segmentation.input
     local start = segmentation:get_current_start_position()
     if start >= #input then return true end
