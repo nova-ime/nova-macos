@@ -298,7 +298,8 @@ enum NovaDictImporter {
     return url.deletingPathExtension().lastPathComponent
   }
 
-  private static func makePluginID(stem: String) -> String {
+  // 不是 private：nova-windows/nova/tests/plugins/run.sh 和 C++ 版 make_plugin_id 对拍。
+  static func makePluginID(stem: String) -> String {
     var ascii = ""
     var prevDash = false
     for scalar in stem.lowercased().unicodeScalars {
@@ -312,11 +313,19 @@ enum NovaDictImporter {
       }
     }
     ascii = ascii.trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
+    let hash = String(sha256Hex(Data(stem.utf8)).prefix(8))
     if ascii.isEmpty {
-      let hash = sha256Hex(Data(stem.utf8)).prefix(8)
       return "dict-\(hash)"
     }
     let prefix = ascii.hasPrefix("dict-") ? ascii : "dict-\(ascii)"
+    // 文件名里有中文等非 ASCII 字符时，只留 ASCII 会撞（化学2026、医学2026 都是 dict-2026，
+    // 后导入的把前一个覆盖掉，nova-windows#38）。后面加文件名的 hash：不同文件名 ID 不同，
+    // 同一个文件名重新导入仍是同一个 ID（更新原词库）。纯 ASCII 的文件名不变。和 Windows NovaDictImport.h 一致。
+    if stem.unicodeScalars.contains(where: { !$0.isASCII }) {
+      var base = String(prefix.prefix(64 - 9))
+      while base.hasSuffix("-") || base.hasSuffix("_") { base.removeLast() }
+      return "\(base)-\(hash)"
+    }
     return String(prefix.prefix(64))
   }
 
