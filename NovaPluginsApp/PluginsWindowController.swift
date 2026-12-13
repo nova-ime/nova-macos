@@ -43,6 +43,7 @@ final class PluginsCenterViewController: NSViewController,
   private let categoryPopup = NSPopUpButton(frame: .zero, pullsDown: false)
   private let searchField = NSSearchField()
   private let refreshSpinner = NSProgressIndicator()
+  private let updateAllButton = NSButton(title: "全部更新", target: nil, action: nil)
   private let refreshButton = NSButton(title: "刷新市场", target: nil, action: nil)
   private let sourceButton = NSButton(title: "源设置…", target: nil, action: nil)
   private let importButton = NSButton(title: "导入插件/词库…", target: nil, action: nil)
@@ -203,6 +204,11 @@ final class PluginsCenterViewController: NSViewController,
     refreshSpinner.controlSize = .small
     refreshSpinner.isDisplayedWhenStopped = false
 
+    updateAllButton.bezelStyle = .rounded
+    updateAllButton.bezelColor = .controlAccentColor
+    updateAllButton.isHidden = true
+    updateAllButton.onControlAction { [weak self] _ in self?.store.updateAllAvailable() }
+
     refreshButton.bezelStyle = .rounded
     refreshButton.onControlAction { [weak self] _ in self?.store.refreshMarket() }
 
@@ -218,6 +224,7 @@ final class PluginsCenterViewController: NSViewController,
       searchField,
       PluginsUI.spacer(),
       refreshSpinner,
+      updateAllButton,
       refreshButton,
       sourceButton,
       importButton
@@ -523,9 +530,22 @@ final class PluginsCenterViewController: NSViewController,
       tabControl.selectedSegment = store.activeTab.rawValue
     }
 
-    refreshButton.isEnabled = !store.marketLoading
-    importButton.isEnabled = !store.localImporting
-    if store.marketLoading || store.localImporting {
+    let busy = store.marketLoading || store.localImporting || store.batchUpdating
+    if store.batchUpdating {
+      updateAllButton.title = "更新中 (\(store.batchDone)/\(store.batchTotal))"
+      updateAllButton.isHidden = false
+      updateAllButton.isEnabled = false
+    } else if updCount > 0 {
+      updateAllButton.title = "全部更新 (\(updCount))"
+      updateAllButton.isHidden = false
+      updateAllButton.isEnabled = !busy && store.downloadingProgress.isEmpty
+    } else {
+      updateAllButton.isHidden = true
+    }
+
+    refreshButton.isEnabled = !store.marketLoading && !store.batchUpdating
+    importButton.isEnabled = !store.localImporting && !store.batchUpdating
+    if busy {
       refreshSpinner.startAnimation(nil)
     } else {
       refreshSpinner.stopAnimation(nil)

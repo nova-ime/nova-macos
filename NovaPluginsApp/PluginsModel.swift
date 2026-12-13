@@ -118,6 +118,9 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
 
   @Published private(set) var downloadingProgress = [String: Double]()
   @Published private(set) var localImporting = false
+  @Published private(set) var batchUpdating = false
+  @Published private(set) var batchTotal = 0
+  @Published private(set) var batchDone = 0
   @Published var statusMessage: String?
   @Published var statusIsError = false
   @Published var focusPluginID: String?
@@ -214,8 +217,19 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
     return market
   }
 
+  var updatableMarketEntries: [MarketPlugin] {
+    var seen = Set<String>()
+    var out = [MarketPlugin]()
+    for plugin in installedPlugins {
+      if let market = availableUpdate(for: plugin), seen.insert(market.id).inserted {
+        out.append(market)
+      }
+    }
+    return out
+  }
+
   var updatableCount: Int {
-    installedPlugins.reduce(0) { $0 + (availableUpdate(for: $1) != nil ? 1 : 0) }
+    updatableMarketEntries.count
   }
 
   // MARK: - 通知宿主进程
@@ -269,7 +283,7 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
   // MARK: - 在线市场拉取与安装
 
   func refreshMarket() {
-    guard !marketLoading else { return }
+    guard !marketLoading, !batchUpdating else { return }
     marketLoading = true
     marketError = nil
     Task {
@@ -291,7 +305,7 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
   }
 
   func installFromMarket(_ entry: MarketPlugin) {
-    guard downloadingProgress[entry.id] == nil else { return }
+    guard !batchUpdating, downloadingProgress[entry.id] == nil else { return }
     downloadingProgress[entry.id] = 0.01
     statusMessage = "正在下载「\(entry.name)」v\(entry.version)…"
     statusIsError = false
@@ -311,7 +325,7 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
             from: pkgURL,
             cleanupDir: pkgURL.deletingLastPathComponent(),
             fromMarket: true
-          ) {
+          ) { _ in
             self.downloadingProgress.removeValue(forKey: entry.id)
           }
         }
@@ -319,6 +333,86 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
         await MainActor.run {
           self.downloadingProgress.removeValue(forKey: entry.id)
           self.statusMessage = error.localizedDescription
+          self.statusIsError = true
+        }
+      }
+    }
+  }
+
+  func updateAllAvailable() {
+    guard !batchUpdating, !marketLoading, !localImporting, downloadingProgress.isEmpty else { return }
+    let targets = updatableMarketEntries
+    guard !targets.isEmpty else {
+      statusMessage = "当前已安装插件均为最新版本。"
+      statusIsError = false
+      return
+    }
+
+    batchUpdating = true
+    batchTotal = targets.count
+    batchDone = 0
+    statusIsError = false
+
+    let version = config.novaVersion
+    let client = marketClient
+
+    Task {
+      var okCount = 0
+      var failures = [String]()
+
+      for (idx, entry) in targets.enumerated() {
+        await MainActor.run {
+          self.batchDone = idx
+          self.downloadingProgress[entry.id] = 0.01
+          self.statusMessage = "正在全部更新 (\(idx + 1)/\(targets.count))：下载「\(entry.name)」v\(entry.version)…"
+          self.statusIsError = false
+        }
+        do {
+          let pkgURL = try await client.downloadVerifiedPackage(entry: entry, novaVersion: version) { frac in
+            DispatchQueue.main.async {
+              self.downloadingProgress[entry.id] = frac
+            }
+          }
+          let ok: Bool = await withCheckedContinuation { cont in
+            DispatchQueue.main.async {
+              self.stageAndCommitPackage(
+                from: pkgURL,
+                cleanupDir: pkgURL.deletingLastPathComponent(),
+                fromMarket: true,
+                skipModelConfirm: true
+              ) { succeeded in
+                self.downloadingProgress.removeValue(forKey: entry.id)
+                cont.resume(returning: succeeded)
+              }
+            }
+          }
+          if ok {
+            okCount += 1
+          } else {
+            failures.append(entry.name)
+          }
+        } catch {
+          await MainActor.run {
+            _ = self.downloadingProgress.removeValue(forKey: entry.id)
+          }
+          failures.append("\(entry.name)（\(error.localizedDescription)）")
+        }
+        await MainActor.run {
+          self.batchDone = idx + 1
+        }
+      }
+
+      let finalOk = okCount
+      let finalFailures = failures
+      await MainActor.run {
+        self.batchUpdating = false
+        self.batchTotal = 0
+        self.batchDone = 0
+        if finalFailures.isEmpty {
+          self.statusMessage = "全部更新完成：已更新 \(finalOk) 个插件。"
+          self.statusIsError = false
+        } else {
+          self.statusMessage = "全部更新完成：成功 \(finalOk) 个，失败 \(finalFailures.count) 个（\(finalFailures.joined(separator: "、"))）。"
           self.statusIsError = true
         }
       }
@@ -346,7 +440,7 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
     }
     localImporting = true
     let nextURL = pendingLocalImports.removeFirst()
-    stageAndCommitPackage(from: nextURL, cleanupDir: nil, fromMarket: false) { [weak self] in
+    stageAndCommitPackage(from: nextURL, cleanupDir: nil, fromMarket: false) { [weak self] _ in
       self?.processNextLocalImport()
     }
   }
@@ -370,7 +464,8 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
   }
 
   private func stageAndCommitPackage(from sourceURL: URL, cleanupDir: URL?, fromMarket: Bool,
-                                     completion: @escaping () -> Void) {
+                                     skipModelConfirm: Bool = false,
+                                     completion: @escaping (Bool) -> Void) {
     let builtins = installedPlugins.filter(\.builtin)
     let version = config.novaVersion
     let wasUserInstalled = installedPlugins.contains { !$0.builtin && $0.usable && $0.id == sourceURL.deletingPathExtension().lastPathComponent }
@@ -405,7 +500,7 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
         switch stageResult {
         case .success(let staged):
           let isUpdate = wasUserInstalled || self.installedPlugins.contains { !$0.builtin && $0.id == staged.id }
-          if staged.type == "model" {
+          if staged.type == "model" && !skipModelConfirm {
             self.confirmModelImport(staged, isUpdate: isUpdate, fromMarket: fromMarket, completion: completion)
           } else {
             self.commitStaged(staged, isUpdate: isUpdate, fromMarket: fromMarket, completion: completion)
@@ -413,14 +508,14 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
         case .failure(let error):
           self.statusMessage = "未安装 \(sourceURL.lastPathComponent)：\n\(error.localizedDescription)"
           self.statusIsError = true
-          completion()
+          completion(false)
         }
       }
     }
   }
 
   private func confirmModelImport(_ staged: NovaPlugins.StagedImport, isUpdate: Bool, fromMarket: Bool,
-                                  completion: @escaping () -> Void) {
+                                  completion: @escaping (Bool) -> Void) {
     let sizeText = Self.formatBytes(staged.modelSizeBytes)
     let alert = NSAlert()
     alert.alertStyle = .warning
@@ -445,7 +540,7 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
       } else {
         self.statusMessage = "已取消安装「\(staged.name)」。"
         self.statusIsError = false
-        completion()
+        completion(false)
       }
     }
 
@@ -457,7 +552,7 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
   }
 
   private func commitStaged(_ staged: NovaPlugins.StagedImport, isUpdate: Bool, fromMarket: Bool,
-                            completion: @escaping () -> Void) {
+                            completion: @escaping (Bool) -> Void) {
     let destDir = userPluginsDir
     let version = config.novaVersion
 
@@ -488,11 +583,12 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
           }
           self.statusMessage = msg
           self.statusIsError = false
+          completion(true)
         case .failure(let error):
           self.statusMessage = "安装失败：\(error.localizedDescription)"
           self.statusIsError = true
+          completion(false)
         }
-        completion()
       }
     }
   }
