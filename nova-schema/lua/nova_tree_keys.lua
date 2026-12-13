@@ -960,6 +960,7 @@ end
 -- 输入就是用户打的字母；全拼、别家双拼由 nova_quanpin 处理，到不了这里。
 -- 原来 emacs_editing 预设在输入中接管的键：⌃A ⌃E ⌃B ⌃F ⌃H ⌃D ⌃K ⌃G ⌃P ⌃N ⌃Y ⌃V、⌥V（⌃[ 仍由 default.yaml 当 Esc）。
 local FORMER_EMACS_KEY = { ["a" .. string.byte("v")] = true }
+local CTRL_K = string.byte("k")
 for c in ("aebfhdkgpnyv"):gmatch(".") do FORMER_EMACS_KEY["c" .. string.byte(c)] = true end
 
 local EDIT_KEYS = { backspace = "BackSpace", delete_char = "Delete", cancel = "Escape" }
@@ -1033,6 +1034,13 @@ local function func(key, env)
     if ctx.input == "" then return 2 end
     -- 原来 emacs_editing 预设在输入中接管的键（现在由插件 keymap-emacs 提供）：没绑动作时输入中吞掉、不做事，
     -- 和去掉预设前一样不落到应用里（文本框里 ⌃K 删到行尾、终端里 ⌃D 发 EOF，输入串却还在）。
+    -- Ctrl+K 删词（nova-windows#43）：README、使用说明写的「Shift+Delete 或 Ctrl+K」。原来由 emacs_editing 预设
+    -- 换成 Shift+Delete，去掉预设后没人接，被下面吞掉。补发 Shift+Delete，走和它完全一样的删法（词块树、
+    -- 普通列表、形码）。插件绑了 ⌃K 就按插件（keymap-emacs 绑成删到末尾）。
+    if not action and key:ctrl() and not key:alt() and not key:shift() and code == CTRL_K then
+        env.engine:process_key(KeyEvent("Shift+Delete"))
+        return 1
+    end
     if not action and FORMER_EMACS_KEY[(key:ctrl() and "c" or "") .. (key:alt() and "a" or "") .. (key:shift() and "s" or "") .. code] then
         return 1
     end

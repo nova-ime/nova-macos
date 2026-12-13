@@ -319,6 +319,32 @@ do
     os.remove(LEARNED)
 end
 
+-- A3b. 没装键位插件时 Ctrl+K 删词（nova-windows#43）：和 Shift+Delete 一样，README 写的「Shift+Delete 或 Ctrl+K」。
+-- 原来 emacs_editing 预设把 ⌃K 换成 Shift+Delete；这里引擎收到补发的 Shift+Delete 再交回 tree_keys。
+do
+    local DELETE_KEY = 0xffff
+    write_file(LEARNED, LEARNED_SEED)
+    local env, ctx = make_env({ input = "gvdhannq", gen = "43" })
+    ctx:set_property("nova_keymap_dirs", "")
+    ctx:set_property("nova_tree", make_sample_tree(1))
+    ctx:set_property("nova_cursor", "4")
+    local resent = {}
+    local saved_key_event = KeyEvent
+    KeyEvent = function(name) return { name = name } end
+    env.engine.process_key = function(_, ev)
+        resent[#resent + 1] = ev.name
+        if ev.name == "Shift+Delete" then return tree_keys.func(make_key(DELETE_KEY, { shift = true }), env) == 1 end
+        return false
+    end
+    local rc = tree_keys.func(make_key(string.byte("k"), { ctrl = true }), env)
+    KeyEvent = saved_key_event
+    check(rc == 1 and resent[1] == "Shift+Delete",
+        string.format("A3b ctrl+k without plugin re-sends Shift+Delete: rc=%s sent=%s", tostring(rc), tostring(resent[1])))
+    check(read_file(LEARNED) == "annq\t按钮\t5\t0\n",
+        string.format("A3b ctrl+k deletes focused learned word: got %q", tostring(read_file(LEARNED))))
+    os.remove(LEARNED)
+end
+
 -- A4. home (ctrl+a) & A5. end (ctrl+e): including round-trip while focused inside!
 do
     local env, ctx, st = make_env({ input = "gvdhannq" })
@@ -831,11 +857,15 @@ bindings:
     local ienv, ictx = make_env({ input = "", gen = "72" })
     ictx:set_property("nova_keymap_dirs", "")
     check(tree_keys.func(make_key(string.byte("a"), { ctrl = true }), ienv) == 2, "E13 idle ctrl+a passes through")
+    -- ⌃K 没绑时当删词（nova-windows#43）：补发 Shift+Delete，由形码自己的删词处理，输入不变、不漏给应用。
     local tenv2, tctx2 = make_table_env("aaaa", "73")
     tctx2:set_property("nova_keymap_dirs", "")
+    local tsent = {}
+    tenv2.engine.process_key = function(_, ev) tsent[#tsent + 1] = ev.name return true end
     local trk = nova_table.keys(make_key(K, { ctrl = true }), tenv2)
     local trk2 = trk == 2 and tree_keys.func(make_key(K, { ctrl = true }), tenv2) or trk
-    check(trk2 == 1 and tctx2.input == "aaaa", "E13 table ctrl+k swallowed while composing, got " .. tostring(trk2))
+    check(trk2 == 1 and tctx2.input == "aaaa" and tsent[1] == "Shift+Delete",
+        string.format("E13 table ctrl+k re-sends Shift+Delete while composing: rc=%s sent=%s input=%s", tostring(trk2), tostring(tsent[1]), tctx2.input))
 end
 
 -- F1. 换焦点词块不循环：第一块按 focus:-1（Shift+Tab）停在第一块；最后一块按 Tab 停在最后一块。

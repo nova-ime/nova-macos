@@ -3,7 +3,7 @@
 # librime 的用户词库关掉。每个情景一个新的用户目录、一个进程（「重启」是同一个用户目录再起一个进程），按真实按键回放：
 #   A. ] 并出来的新词（切词器）：改一次 → 单独打、放进别的句子里都直接出；重启后还在；
 #   B. 逐字选出来的新词（刘荣）：同上；原首选（六榕）不是常用词，学到的排第 1 位；换回去一次就退到后面，再选回来又排第 1 位；
-#      删词（Shift+Delete）后恢复原样；
+#      删词（Shift+Delete，没装键位插件时 Ctrl+K 也一样）后恢复原样；
 #   C. 撞常用词（偏好分）：收到词频 1823（log10 ≈ 3.26），守道不在词表；选 1～3 次首选仍是「收到」、守道第 2 位，
 #      选满 4 次（0 + 4 > 3.26）守道升第 1 位；
 #   D. 辅助码筛学到的词：李克（like）学到后，liMke（李的辅助码对得上）出、liLke / likeD 对不上不出；
@@ -206,6 +206,7 @@ static void keys(const std::string& seq) {
       else if (name == "home") press(0xff50);
       else if (name == "end") press(0xff57);
       else if (name == "sdel") press(0xffff, 1);
+      else if (name == "ctrlk") press(0x6b, 4);
       else { std::fprintf(stderr, "unknown key %s\n", name.c_str()); std::exit(2); }
     } else {
       press((unsigned char)seq[i]);
@@ -475,6 +476,17 @@ same deleted_restored lqrs_before
 reset
 keys lqrsuo
 top deleted_sentence 刘融说
+# 没装键位插件时 Ctrl+K 和 Shift+Delete 一样删词（nova-windows#43）。
+reset
+keys lqrs1
+commit ctrlk_learn_commit 刘荣
+reset
+keys lqrs
+top ctrlk_before 刘荣
+keys {ctrlk}
+top ctrlk_deleted_now 六榕
+keys {esc}
+file_lacks ctrlk_deleted_file nova_learned.txt 刘荣
 path_missing no_userdb nova.userdb
 EOF
 
