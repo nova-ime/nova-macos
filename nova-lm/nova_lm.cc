@@ -130,15 +130,23 @@
 #include <condition_variable>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <sstream>
 #include <thread>
 #include <unordered_map>
 
+#include "beam_policy.h"
+#include "tree_lm_iface.h"
+#ifndef NOVA_LM_ANE_ONLY
 #include "tree_lm.h"
+#endif
 #include "mixed_tokenizer.h"
 #include "nova_context_helpers.h"
+#if defined(__APPLE__) && defined(NOVA_LM_HAS_ANE)
+#include "ane_tree_lm.h"
+#endif
 
 namespace nova_lm {
 
@@ -251,8 +259,145 @@ static vector<size_t> syllable_lens(const string &key) {
 
 // Model shared by all sessions --------------------------------------------
 
+// Keep the upstream TreeLM API as the common surface. The legacy interface is
+// used only by the built-in character-aligned ANE model; every other model is
+// loaded into ggml, including external character-model plugins.
+#ifndef NOVA_LM_ANE_ONLY
+struct BackendLM {
+  TreeLM ggml;
+  std::unique_ptr<ITreeLM> legacy;
+  int requested_cap = 0;
+
+  bool is_ane() const { return legacy != nullptr; }
+  bool load(const string &path, int threads, int cap, const string &backend_dir = "", bool want_ent = false,
+            bool want_seg = false, bool allow_repack = true, bool prefer_gpu = false) {
+    requested_cap = cap;
+    return ggml.load(path, threads, cap, backend_dir, want_ent, want_seg, allow_repack, prefer_gpu);
+  }
+  const vector<string> &tokens() const { return legacy ? legacy->vocab() : ggml.tokens(); }
+  const vector<string> &vocab() const { return tokens(); }
+  const string &arch() const {
+    static const string ane_arch = "gpt2";
+    return legacy ? ane_arch : ggml.arch();
+  }
+  bool is_hybrid() const { return legacy ? false : ggml.is_hybrid(); }
+  bool is_gpu() const { return legacy ? false : ggml.is_gpu(); }
+  const string &backend_name() const {
+    static const string ane_backend = "ANE";
+    return legacy ? ane_backend : ggml.backend_name();
+  }
+  int n_layer() const { return legacy ? legacy->n_layers() : ggml.n_layer(); }
+  int n_layers() const { return n_layer(); }
+  int d_model() const { return legacy ? legacy->dim() : ggml.d_model(); }
+  int dim() const { return d_model(); }
+  int n_head() const { return legacy ? 0 : ggml.n_head(); }
+  int n_kv_head() const { return legacy ? 0 : ggml.n_kv_head(); }
+  int head_dim() const { return legacy ? 0 : ggml.head_dim(); }
+  int vocab_size() const { return (int)tokens().size(); }
+  bool has_pinyin_cond() const { return legacy ? false : ggml.has_pinyin_cond(); }
+  int pinyin_sep_id() const { return legacy ? -1 : ggml.pinyin_sep_id(); }
+  int gen_sep_id() const { return legacy ? -1 : ggml.gen_sep_id(); }
+  int size() const { return legacy ? legacy->size() : ggml.size(); }
+  int max_pos() const { return legacy ? legacy->max_pos() : ggml.max_pos(); }
+  int cap() const { return legacy ? legacy->cap() : requested_cap; }
+  void truncate(int keep) { legacy ? legacy->truncate(keep) : ggml.truncate(keep); }
+  int add(int parent, int tok) { return legacy ? legacy->add(parent, tok) : ggml.add(parent, tok); }
+  float logp(int node, int tok) { return legacy ? legacy->logp(node, tok) : ggml.logp(node, tok); }
+  void flush(bool only_last_logits = false) {
+    if (legacy) legacy->flush();
+    else ggml.flush(only_last_logits);
+  }
+  bool has_ent() const { return legacy ? legacy->has_ent() : ggml.has_ent(); }
+  bool has_seg() const { return legacy ? legacy->has_seg() : ggml.has_seg(); }
+  bool ent_probs(const vector<int> &chain, vector<float> *out) {
+    return legacy ? legacy->ent_probs(chain, out) : ggml.ent_probs(chain, out);
+  }
+  bool seg_probs(const vector<int> &chain, vector<float> *out) {
+    return legacy ? legacy->seg_probs(chain, out) : ggml.seg_probs(chain, out);
+  }
+  bool set_hybrid_context(const vector<int> &ctx) { return legacy ? false : ggml.set_hybrid_context(ctx); }
+  bool score_hybrid_candidates(const vector<vector<int>> &cands, vector<float> *out) {
+    return legacy ? false : ggml.score_hybrid_candidates(cands, out);
+  }
+  bool load_lora_bank(const string &path) { return legacy ? false : ggml.load_lora_bank(path); }
+  int find_lora(const string &domain) const { return legacy ? -1 : ggml.find_lora(domain); }
+  bool set_active_lora(int id) { return legacy ? id == -1 : ggml.set_active_lora(id); }
+  int active_lora() const { return legacy ? -1 : ggml.active_lora(); }
+  int lora_count() const { return legacy ? 0 : ggml.lora_count(); }
+  int repacked_count() const { return legacy ? 0 : ggml.repacked_count(); }
+  int plain_count() const { return legacy ? 0 : ggml.plain_count(); }
+  size_t weight_bytes() const { return legacy ? 0 : ggml.weight_bytes(); }
+  size_t kv_bytes() const { return legacy ? 0 : ggml.kv_bytes(); }
+  const string &main_quant_type_name() const {
+    static const string ane_quant = "unknown";
+    return legacy ? ane_quant : ggml.main_quant_type_name();
+  }
+};
+#else
+// The ANE-only variant has no ggml code or GGUF-backed models. Keep the same
+// surface so the character beam and entity paths remain shared, while general
+// model operations report their unsupported status explicitly.
+struct BackendLM {
+  std::unique_ptr<ITreeLM> legacy;
+
+  bool is_ane() const { return legacy != nullptr; }
+  const vector<string> &tokens() const { return legacy->vocab(); }
+  const vector<string> &vocab() const { return tokens(); }
+  const string &arch() const {
+    static const string ane_arch = "gpt2";
+    return ane_arch;
+  }
+  bool is_hybrid() const { return false; }
+  bool is_gpu() const { return false; }
+  const string &backend_name() const {
+    static const string ane_backend = "ANE";
+    return ane_backend;
+  }
+  int n_layer() const { return legacy->n_layers(); }
+  int n_layers() const { return n_layer(); }
+  int d_model() const { return legacy->dim(); }
+  int dim() const { return d_model(); }
+  int n_head() const { return 0; }
+  int n_kv_head() const { return 0; }
+  int head_dim() const { return 0; }
+  int vocab_size() const { return (int)tokens().size(); }
+  bool has_pinyin_cond() const { return false; }
+  int pinyin_sep_id() const { return -1; }
+  int gen_sep_id() const { return -1; }
+  int size() const { return legacy->size(); }
+  int max_pos() const { return legacy->max_pos(); }
+  int cap() const { return legacy->cap(); }
+  void truncate(int keep) { legacy->truncate(keep); }
+  int add(int parent, int tok) { return legacy->add(parent, tok); }
+  float logp(int node, int tok) { return legacy->logp(node, tok); }
+  void flush(bool only_last_logits = false) { legacy->flush(); }
+  bool has_ent() const { return legacy->has_ent(); }
+  bool has_seg() const { return legacy->has_seg(); }
+  bool ent_probs(const vector<int> &chain, vector<float> *out) { return legacy->ent_probs(chain, out); }
+  bool seg_probs(const vector<int> &chain, vector<float> *out) { return legacy->seg_probs(chain, out); }
+  bool set_hybrid_context(const vector<int> &ctx) { return false; }
+  bool score_hybrid_candidates(const vector<vector<int>> &cands, vector<float> *out) { return false; }
+  bool load_lora_bank(const string &path) { return false; }
+  int find_lora(const string &domain) const { return -1; }
+  bool set_active_lora(int id) { return id == -1; }
+  int active_lora() const { return -1; }
+  int lora_count() const { return 0; }
+  int repacked_count() const { return 0; }
+  int plain_count() const { return 0; }
+  size_t weight_bytes() const { return 0; }
+  size_t kv_bytes() const { return 0; }
+  const string &main_quant_type_name() const {
+    static const string ane_quant = "unknown";
+    return ane_quant;
+  }
+};
+#endif
+
 struct Model {
+#ifndef NOVA_LM_ANE_ONLY
   explicit Model(const string &path) : tok(path), mixed_bpe(tok.kind() == TokenizerKind::MixedAsciiBpe) {}
+#endif
+  explicit Model(const vector<string> &tokens) : tok(tokens, {}), mixed_bpe(false) {}
   MixedTokenizer tok;
   bool mixed_bpe;  // Supernova-style character + ASCII-identifier BPE (mode A, token spans follow characters)
   // Mode B ("sentence rerank" or Native BPE Lexicon-Guided Beam Search v3): a general byte-level BPE / SentencePiece
@@ -260,7 +405,7 @@ struct Model {
   // & lexicon loaded run full syllable-synchronous multi-token BPE beam search (`bpe_v3 = true`, zero Stage-1 needed).
   bool general = false;
   bool bpe_v3 = false;
-  TreeLM lm;
+  BackendLM lm;
   // Hybrid models keep no tree: flushing there would have nothing to run.
   void flush() {
     if (!lm.is_hybrid()) lm.flush();
@@ -369,6 +514,11 @@ static void log_line(const string &line) {
   out << stamp << frac << '\t' << line << '\n';
 }
 
+static bool file_exists(const string &file) {
+  struct stat st;
+  return !file.empty() && ::stat(file.c_str(), &st) == 0;
+}
+
 static string resolve(const string &file) {
 #ifdef _WIN32
   if (file.empty() || rime::path(file).is_absolute()) return file;
@@ -378,10 +528,35 @@ static string resolve(const string &file) {
   auto &deployer = rime::Service::instance().deployer();
   for (const auto &dir : {deployer.user_data_dir, deployer.shared_data_dir}) {
     auto p = dir / file;
-    if (std::ifstream(p.string()).good()) return p.string();
+    if (file_exists(p.string())) return p.string();
   }
   return "";
 }
+
+// Called only for the configured built-in model, never for a hot-swapped
+// external model plugin. mlpackage/mlmodelc may be a directory, hence stat.
+static string resolve_ane_model(const string &file, const string &base_model_path) {
+  string resolved = resolve(file);
+  if (file_exists(resolved)) return resolved;
+  size_t slash = base_model_path.find_last_of("/\\");
+  string sibling = (slash == string::npos ? "" : base_model_path.substr(0, slash + 1)) + "gpt2_ane.mlpackage";
+  return file_exists(sibling) ? sibling : "";
+}
+
+#if defined(__APPLE__) && defined(NOVA_LM_HAS_ANE) && !defined(NOVA_LM_ANE_ONLY)
+static string gguf_architecture(const string &path) {
+  ggml_context *meta = nullptr;
+  gguf_init_params params{true, &meta};
+  gguf_context *g = gguf_init_from_file(path.c_str(), params);
+  if (!g) return "";
+  string arch;
+  int64_t key = gguf_find_key(g, "general.architecture");
+  if (key >= 0 && gguf_get_kv_type(g, key) == GGUF_TYPE_STRING) arch = gguf_get_val_str(g, key);
+  gguf_free(g);
+  if (meta) ggml_free(meta);
+  return arch;
+}
+#endif
 
 // The packaged app keeps the ggml CPU backends in a nova-lm folder next to this plugin.
 static string backend_dir() {
@@ -403,8 +578,70 @@ static bool g_loaded_gpu = true;   // the `nova_lm/primary_gpu` g_loaded_from wa
 
 static std::shared_ptr<Model> load_model(const string &model_path, const string &charmap_path, const string &rare_path,
                                          const string &lexicon_path, const string &word_readings_path, int threads,
-                                         int cap, bool want_ent, bool primary_gpu) {
-  auto m = std::make_shared<Model>(model_path);
+                                         int cap, bool want_ent, const string &backend, const string &ane_model_path,
+                                         bool primary_gpu, bool builtin_primary) {
+#ifdef NOVA_LM_ANE_ONLY
+  // External model plugins are a dual/CPU feature; never pretend to load them
+  // in this variant. The built-in model is constructed solely from ANE vocab.
+  if (!builtin_primary || backend == "cpu") return nullptr;
+  std::shared_ptr<Model> m;
+  std::unique_ptr<ITreeLM> ane;
+  bool ane_attempted = false;
+#if defined(__APPLE__) && defined(NOVA_LM_HAS_ANE)
+  ane_attempted = true;
+  if (file_exists(ane_model_path)) {
+    auto candidate = std::make_unique<AneTreeLM>();
+    try {
+      if (candidate->load(ane_model_path, threads, cap, "", want_ent, true)) ane = std::move(candidate);
+    } catch (const std::exception &e) {
+      if (backend == "ane") throw;
+      log_line(string("ANE load failed\t") + e.what());
+    }
+  }
+#endif
+#else
+  auto m = file_exists(model_path) ? std::make_shared<Model>(model_path) : std::shared_ptr<Model>();
+  std::unique_ptr<ITreeLM> ane;
+  bool ane_attempted = false;
+#if defined(__APPLE__) && defined(NOVA_LM_HAS_ANE)
+#if defined(__arm64__) || defined(__aarch64__)
+  const bool auto_ane = backend == "auto";
+#else
+  const bool auto_ane = false;
+#endif
+  const bool ane_compatible = !m || (m->tok.kind() == TokenizerKind::CharOnly &&
+                                     gguf_architecture(model_path) == "gpt2");
+  if (builtin_primary && (backend == "ane" || auto_ane) && ane_compatible) {
+    ane_attempted = true;
+    if (file_exists(ane_model_path)) {
+      auto candidate = std::make_unique<AneTreeLM>();
+      try {
+        if (candidate->load(ane_model_path, threads, cap, "", want_ent, true)) ane = std::move(candidate);
+      } catch (const std::exception &e) {
+        if (backend == "ane") throw;
+        log_line(string("ANE load failed; falling back to ggml\t") + e.what());
+      }
+    }
+  }
+#endif
+#endif
+  if (ane && m && ane->vocab() != m->tok.tokens()) {
+    log_line("ANE vocab mismatch\t" + ane_model_path + "\t" + model_path);
+    ane.reset();
+  }
+  if (ane) {
+    if (!m) m = std::make_shared<Model>(ane->vocab());
+    m->lm.legacy = std::move(ane);
+  } else if (ane_attempted && backend == "auto") {
+#ifndef NOVA_LM_ANE_ONLY
+    log_line("ANE unavailable; falling back to ggml\t" + ane_model_path);
+#else
+    log_line("ANE unavailable\t" + ane_model_path);
+#endif
+  }
+  // An explicit ANE request never silently changes backend. Pure-ANE loading
+  // has already constructed its tokenizer from the ANE vocabulary above.
+  if (!m || (backend == "ane" && !m->lm.is_ane())) return nullptr;
   string line;
   if (!lexicon_path.empty()) {
     std::ifstream lex_in(lexicon_path);
@@ -464,9 +701,12 @@ static std::shared_ptr<Model> load_model(const string &model_path, const string 
       if (!codes.empty()) m->word_readings.emplace(std::move(w), std::move(codes));
     }
   }
+#ifndef NOVA_LM_ANE_ONLY
   // Only general byte-level BPE models (the larger tiers) go to the GPU; character-aligned models stay on the CPU.
   const bool prefer_gpu = primary_gpu && m->tok.is_general_bpe();
-  if (!m->lm.load(model_path, threads, cap, backend_dir(), want_ent, true, true, prefer_gpu)) return nullptr;
+  if (!m->lm.is_ane() &&
+      !m->lm.load(model_path, threads, cap, backend_dir(), want_ent, true, true, prefer_gpu)) return nullptr;
+#endif
   m->general = m->lm.is_hybrid() || m->tok.is_general_bpe();
   if (m->general) {
     m->cls = m->tok.root_token_id();
@@ -727,26 +967,32 @@ static std::shared_ptr<Model> load_model(const string &model_path, const string 
 // When the model path or `nova_lm/entity` changes, reload in the background; the old model serves until then.
 static std::shared_ptr<Model> model(const string &model_path, const string &charmap_path, const string &rare_path,
                                     const string &lexicon_path, const string &word_readings_path, int threads,
-                                    bool primary_gpu) {
+                                    bool primary_gpu, const string &backend, const string &ane_model_path,
+                                    bool builtin_primary) {
   std::lock_guard<std::mutex> lock(g_mutex);
   const bool want_ent = g_want_ent.load();
-  if (g_loading || model_path.empty() || charmap_path.empty()) return g_model;
-  // one attempt per path and wish, so a broken file is not reloaded on every key
-  if (g_loaded_from == model_path && g_loaded_ent == want_ent && g_loaded_gpu == primary_gpu) return g_model;
+  if (g_loading || (model_path.empty() && (!builtin_primary || ane_model_path.empty())) || charmap_path.empty())
+    return g_model;
+  const string load_key = model_path + "\n" + backend + "\n" + ane_model_path;
+  // one attempt per configuration and wish, so a broken file is not reloaded on every key
+  if (g_loaded_from == load_key && g_loaded_ent == want_ent && g_loaded_gpu == primary_gpu) return g_model;
   g_loading = true;
-  g_loaded_from = model_path;
+  g_loaded_from = load_key;
   g_loaded_ent = want_ent;
   g_loaded_gpu = primary_gpu;
   std::thread([=] {
     auto t0 = std::chrono::steady_clock::now();
     std::shared_ptr<Model> m;
     try {
-      m = load_model(model_path, charmap_path, rare_path, lexicon_path, word_readings_path, threads, 4096, want_ent, primary_gpu);
+      m = load_model(model_path, charmap_path, rare_path, lexicon_path, word_readings_path, threads, 4096, want_ent,
+                     backend, ane_model_path, primary_gpu, builtin_primary);
     } catch (const std::exception &e) {
       log_line(string("load FAILED ") + e.what());
     }
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    log_line(string(m ? "load ok " : "load FAILED ") + model_path + " " + std::to_string((int)ms) + "ms" +
+    const string logged_path = m && m->lm.is_ane() ? ane_model_path : (model_path.empty() ? ane_model_path : model_path);
+    log_line(string(m ? "load ok " : "load FAILED ") + logged_path +
+             " backend=" + (m ? m->lm.backend_name() : backend) + " " + std::to_string((int)ms) + "ms" +
              (m ? " arch=" + m->lm.arch() + " quant=" + m->lm.main_quant_type_name() +
                   string(" mode=") + (m->bpe_v3 ? "bpe_v3" : (m->general ? "rerank" : "beam")) +
                   " gpu=" + std::to_string(m->lm.is_gpu()) +
@@ -759,6 +1005,7 @@ static std::shared_ptr<Model> model(const string &model_path, const string &char
   return g_model;
 }
 
+#ifndef NOVA_LM_ANE_ONLY
 static std::shared_ptr<Model> load_co_char_model(const string &co_path, int threads, int cap, bool prefer_gpu) {
   auto co = std::make_shared<Model>(co_path);
   if (!co->lm.load(co_path, threads, cap, backend_dir(), false, false, true, prefer_gpu)) return nullptr;
@@ -811,8 +1058,12 @@ static std::shared_ptr<Model> load_reranker(const string &model_path, int thread
   }
   return m;
 }
+#endif  // NOVA_LM_ANE_ONLY: no GGUF reranker or co_char model
 
 static std::shared_ptr<Model> reranker_model(const string &model_path, int threads, bool prefer_gpu) {
+#ifdef NOVA_LM_ANE_ONLY
+  return nullptr;
+#else
   std::lock_guard<std::mutex> lock(g_rr_mutex);
   if (model_path.empty()) {
     if (!g_rr_loading) {
@@ -845,6 +1096,7 @@ static std::shared_ptr<Model> reranker_model(const string &model_path, int threa
     g_rr_loading = false;
   }).detach();
   return g_reranker;
+#endif
 }
 
 static bool parse_nonneg_float(const string &s, double *out, double max_val = 5.0) {
@@ -904,6 +1156,8 @@ class NovaLmFilter : public rime::Filter {
       config->GetBool("nova_lm/enabled", &enabled_);
       config->GetBool("nova_lm/debug", &debug_);
       config->GetString("nova_lm/model", &model_file_);
+      config->GetString("nova_lm/backend", &backend_);
+      config->GetString("nova_lm/ane_model", &ane_model_file_);
       config->GetString("nova_lm/charmap", &charmap_file_);
       config->GetString("nova_lm/rare", &rare_file_);
       config->GetDouble("nova_lm/tau", &tau_);
@@ -975,7 +1229,9 @@ class NovaLmFilter : public rime::Filter {
     if (reranker_w_ < 0.0) reranker_w_ = 0.0;
     threads_ = resolve_threads(threads_);
     if (!enabled_) return;
+    if (backend_ != "auto" && backend_ != "ane" && backend_ != "cpu") backend_ = "auto";
     model_file_ = resolve(model_file_);
+    ane_model_file_ = resolve_ane_model(ane_model_file_, model_file_);
     charmap_file_ = resolve(charmap_file_);
     rare_file_ = resolve(rare_file_);
     lexicon_file_ = resolve(lexicon_file_);
@@ -995,7 +1251,8 @@ class NovaLmFilter : public rime::Filter {
     base_reranker_w_ = reranker_w_;
     base_memory_syllables_ = memory_syllables_;
     g_want_ent = entity_;
-    model(model_file_, charmap_file_, rare_file_, lexicon_file_, word_readings_file_, threads_, primary_gpu_);
+    model(model_file_, charmap_file_, rare_file_, lexicon_file_, word_readings_file_, threads_, primary_gpu_, backend_,
+          ane_model_file_, true);
     if (!reranker_file_.empty()) reranker_model(reranker_file_, threads_, reranker_gpu_);
     if (ready()) announce(engine_->context());
     if (reranker_ready() && engine_->context()) engine_->context()->set_property("nova_lm_reranker_ready", "1");
@@ -1388,11 +1645,14 @@ class NovaLmFilter : public rime::Filter {
     if (!ctx) return;
     string prop_model = ctx->get_property("nova_lm_model");
     string desired = prop_model.empty() ? base_model_file_ : prop_model;
+    const bool builtin_primary = desired == base_model_file_;
     if (desired != active_model_file_) {
       active_model_file_ = desired;
-      model(active_model_file_, charmap_file_, rare_file_, lexicon_file_, word_readings_file_, threads_, primary_gpu_);
+      model(active_model_file_, charmap_file_, rare_file_, lexicon_file_, word_readings_file_, threads_, primary_gpu_,
+            builtin_primary ? backend_ : "cpu", ane_model_file_, builtin_primary);
     } else if (!g_loading.load()) {
-      model(active_model_file_, charmap_file_, rare_file_, lexicon_file_, word_readings_file_, threads_, primary_gpu_);
+      model(active_model_file_, charmap_file_, rare_file_, lexicon_file_, word_readings_file_, threads_, primary_gpu_,
+            builtin_primary ? backend_ : "cpu", ane_model_file_, builtin_primary);
     }
     string prop_rr = ctx->get_property("nova_lm_reranker");
     string desired_rr = prop_rr.empty() ? base_reranker_file_ : prop_rr;
@@ -3961,7 +4221,9 @@ class NovaLmFilter : public rime::Filter {
   }
 
   bool run_beam(Model &m, const vector<string> &keys, const vector<std::pair<int, char32_t>> &fixed,
-                const AltMap &alts, int beam_limit) {
+                const AltMap &alts, int beam_limit, const u32string *entity_sentence = nullptr,
+                bool *entity_flushed = nullptr) {
+    if (entity_flushed) *entity_flushed = false;
     if (m.general) {
       beams_.assign(1, {{U"", 0.f}});
       beam_keys_.clear();
@@ -3994,8 +4256,16 @@ class NovaLmFilter : public rime::Filter {
     beam_keys_.resize(step);
     beam_from_ = (int)step;
     for (; step < keys.size(); step++) {
+      const int width = effective_beam_width(beam_limit, m.lm.is_ane(), m.lm.size(), m.lm.cap());
+      trim_beam_step(beams_[step], width);
+      beam_eff_ = width;
       for (const auto &b : beams_[step])
         if (node(m, b.text) < 0) return false;
+      // ANE benefits from dispatching the independent entity leaf with the
+      // final beam nodes. Other backends retain the upstream flush sequence.
+      if (m.lm.is_ane() && step + 1 == keys.size() && entity_sentence && node(m, *entity_sentence) >= 0 &&
+          entity_flushed)
+        *entity_flushed = true;
       m.lm.flush();
       struct StepOpt {
         int tok;
@@ -4047,12 +4317,12 @@ class NovaLmFilter : public rime::Filter {
           if (!mem_by_last_.empty() && !b.text.empty()) {
             s += suffix_memory_bonus_parts(b.text, opt.c);
           }
-          if ((int)next.size() == beam_limit && s <= next.back().score) continue;
+          if ((int)next.size() == width && s <= next.back().score) continue;
           u32string text = b.text;
           text.push_back(opt.c);
           auto at = std::upper_bound(next.begin(), next.end(), s, [](float v, const Beam &x) { return v > x.score; });
           next.insert(at, {std::move(text), s});
-          if ((int)next.size() > beam_limit) next.pop_back();
+          if ((int)next.size() > width) next.pop_back();
         }
       }
       beams_.push_back(std::move(next));
@@ -4614,6 +4884,13 @@ class NovaLmFilter : public rime::Filter {
       }
     }
     if (!bpe_applied) {
+      const u32string *entity_sentence =
+          !m.general && entity_ && m.lm.has_ent() && !sentences.empty() &&
+                  (!m.mixed_bpe || context_helpers::character_aligned(m.tok, sentences.front()))
+              ? &sentences.front()
+              : nullptr;
+      bool entity_flushed = false;
+      beam_resets_ = 0;
       for (int attempt = 0;; attempt++) {
         size_t step = 0;
         if (last_beam_width_ >= cur_beam) {
@@ -4621,17 +4898,25 @@ class NovaLmFilter : public rime::Filter {
                  step + 1 < beams_.size())
             step++;
         }
-        bool ok = add_all(m, sentences, std::min(step, beams_.size() - 1)) && run_beam(m, keys, fixed, alts, cur_beam);
+        const size_t beam_step = std::min(step, beams_.size() - 1);
+        const int width = effective_beam_width(cur_beam, m.lm.is_ane(), m.lm.size(), m.lm.cap());
+        trim_beam_step(beams_[beam_step], width);
+        beam_eff_ = width;
+        entity_flushed = false;
+        bool ok = add_all(m, sentences, beam_step) &&
+                  run_beam(m, keys, fixed, alts, cur_beam, entity_sentence, &entity_flushed);
         if (ok) break;
         if (attempt || m.lm.is_hybrid()) return false;
+        beam_resets_++;
         m.lm.truncate((int)context_.size());  // tree full: keep the context, start the prefixes over
         reset_tree();
       }
-      // The entity head reads the first sentence whole, so its last node goes into this flush too. Without room in the
-      // tree the head is skipped on this key (see below); the orange marks and repicks go on.
-      if (!m.general && entity_ && m.lm.has_ent() && !sentences.empty() &&
-          (!m.mixed_bpe || context_helpers::character_aligned(m.tok, sentences.front()))) node(m, sentences.front());
-      m.flush();
+      // ANE normally fused the entity leaf into run_beam's final dispatch. A
+      // fully reused beam has no dispatch, and other backends follow upstream.
+      if (!entity_flushed) {
+        if (entity_sentence) node(m, *entity_sentence);
+        m.flush();
+      }
     }
 
     // Sentence scores: decoder sentences and full-length beam sentences, without duplicates.
@@ -5164,7 +5449,10 @@ class NovaLmFilter : public rime::Filter {
     }
     dbg << " flags=";  // what the panel gets, block by block
     for (size_t i = 0; i < blocks.size(); i++) dbg << (i ? "," : "") << blocks[i].fields[0];
-    dbg << " mem=" << restored_n << " swaps=" << swaps_ << " recut=" << resegments_ << " tau=" << (int)(1000 * tau_) << "e-3 from=" << beam_from_ << "/" << keys.size() << " nodes=" << m.lm.size() << " sentences=" << scored.size() << rr_dbg;
+    dbg << " mem=" << restored_n << " swaps=" << swaps_ << " recut=" << resegments_ << " tau=" << (int)(1000 * tau_)
+        << "e-3 from=" << beam_from_ << "/" << keys.size() << " beam=" << beam_eff_ << "/" << beam_
+        << (beam_resets_ ? " reset=" + std::to_string(beam_resets_) : "") << " nodes=" << m.lm.size()
+        << " sentences=" << scored.size() << rr_dbg;
     if (entity_on) dbg << " ents=" << ent_merged << "/" << ent_split << " ent_ms=" << ent_flush_ms << "+" << ent_ms - ent_flush_ms;
     for (auto &line : typo_lines) {
       rerank_typo(m, line);
@@ -5210,6 +5498,7 @@ class NovaLmFilter : public rime::Filter {
 
   bool enabled_ = false, debug_ = false;
   string model_file_ = "nova_lm/gpt2.gguf", charmap_file_ = "nova_lm/charmap.tsv", rare_file_ = "nova_rare.txt";
+  string backend_ = "auto", ane_model_file_ = "nova_lm/gpt2_ane.mlmodelc";
   string lexicon_file_ = "nova_lexicon.txt";  // same file nova_sentences.lua reads
   string word_readings_file_ = "nova_word_readings.txt";
   string base_model_file_, active_model_file_;
@@ -5279,7 +5568,7 @@ class NovaLmFilter : public rime::Filter {
   bool retexted_ = false;  // this key's first sentence is not the tree's text
   static constexpr size_t kDeWindow = 3;  // a `de` syllable is open while it is one of the last three
   vector<int> context_;
-  int tail_ = -1, beam_from_ = 0;
+  int tail_ = -1, beam_from_ = 0, beam_eff_ = 0, beam_resets_ = 0;
   bool copy_bias_ = true, personal_memory_ = true, personal_mem_dirty_ = false;
   double copy_bias_scale_ = 1.0;
   int personal_mem_commits_ = 0;
