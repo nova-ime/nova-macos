@@ -558,10 +558,30 @@ static string gguf_architecture(const string &path) {
 }
 #endif
 
-// The packaged app keeps the ggml CPU backends in a nova-lm folder next to this plugin.
+// The packaged app keeps the ggml CPU backends in a nova-lm folder next to this plugin (macOS/Linux)
+// or next to rime.dll in the install directory (Windows, GGML_BACKEND_DL=ON).
 static string backend_dir() {
 #ifdef _WIN32
-  return "";  // ggml and its CPU backend are linked into the plugin, nothing to load
+  HMODULE mod = nullptr;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                              GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCWSTR>(&backend_dir), &mod) ||
+      !mod)
+    return "";
+  wchar_t buf[MAX_PATH] = {0};
+  DWORD len = GetModuleFileNameW(mod, buf, MAX_PATH);
+  if (len == 0 || len >= MAX_PATH) return "";
+  std::wstring dir(buf, len);
+  size_t slash = dir.find_last_of(L"\\/");
+  if (slash == std::wstring::npos) return "";
+  dir.resize(slash);
+  int n = WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), static_cast<int>(dir.size()),
+                              nullptr, 0, nullptr, nullptr);
+  if (n <= 0) return "";
+  string out(static_cast<size_t>(n), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), static_cast<int>(dir.size()),
+                      out.data(), n, nullptr, nullptr);
+  return out;
 #else
   Dl_info info;
   if (!dladdr((const void *)&backend_dir, &info) || !info.dli_fname) return "";

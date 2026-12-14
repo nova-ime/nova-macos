@@ -20,8 +20,10 @@ endif()
 
 set(nova_ggml_libs
   ${NOVA_GGML_DIR}/lib/ggml.lib
-  ${NOVA_GGML_DIR}/lib/ggml-cpu.lib
   ${NOVA_GGML_DIR}/lib/ggml-base.lib)
+if(EXISTS "${NOVA_GGML_DIR}/lib/ggml-cpu.lib")
+  list(APPEND nova_ggml_libs ${NOVA_GGML_DIR}/lib/ggml-cpu.lib)
+endif()
 
 set(plugin_name rime-nova-lm PARENT_SCOPE)
 set(plugin_objs $<TARGET_OBJECTS:rime-nova-lm-objs> PARENT_SCOPE)

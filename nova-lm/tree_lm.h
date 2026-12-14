@@ -1412,7 +1412,20 @@ class TreeLM {
     namespace fs = std::filesystem;
     std::vector<fs::path> dirs;
     if (!backend_dir.empty()) {
+#ifdef _WIN32
+      int n = MultiByteToWideChar(CP_UTF8, 0, backend_dir.c_str(),
+                                  static_cast<int>(backend_dir.size()), nullptr, 0);
+      if (n > 0) {
+        std::wstring wdir(static_cast<size_t>(n), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, backend_dir.c_str(),
+                            static_cast<int>(backend_dir.size()), wdir.data(), n);
+        dirs.emplace_back(std::move(wdir));
+      } else {
+        dirs.emplace_back(backend_dir);
+      }
+#else
       dirs.emplace_back(backend_dir);
+#endif
     } else {
 #ifndef _WIN32
       Dl_info info{};
