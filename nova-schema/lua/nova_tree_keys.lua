@@ -386,6 +386,40 @@ local function find_choice(blocks, focus, label)
     end
 end
 
+-- 普通候选列表（翻页或移动高亮）里按序号或空格选词时，按菜单候选的实际范围交给 choose 固定，
+-- 不回落 Rime selector 关闭前段（否则面板只剩尾段、前文从树面板消失，nova-windows#50）。
+local function menu_choice_at(seg, blocks, index, input)
+    if index < 0 or seg.menu:prepare(index + 1) <= index then return nil end
+    local cand = seg.menu:get_candidate_at(index)
+    local abs_from = cand and (cand._start or cand.start)
+    if not cand or not abs_from or not cand._end or cand.text == "" then return nil end
+    local from, to = abs_from - seg._start, cand._end - seg._start
+    if from < 0 or to > #input or from >= to then return nil end
+    -- 优先取候选起点处的词块：支持短于块（单字）、等长、或跨多个相邻块。
+    for _, block in ipairs(blocks) do
+        if block.from == from then
+            return block, { text = cand.text, to = to }
+        end
+    end
+    -- 候选从词块中间开始时，带上 alt.from，交给 choose 保留候选前的字。
+    for _, block in ipairs(blocks) do
+        if block.from < from and from < block.to and to <= block.to then
+            return block, { text = cand.text, from = from, to = to }
+        end
+    end
+    return nil
+end
+
+local function menu_choice(env, seg, blocks, label, input)
+    local cfg = env.engine and env.engine.schema and env.engine.schema.config
+    local page_size = (cfg and cfg:get_int("menu/page_size")) or 5
+    if page_size < 1 then page_size = 5 end
+    if label < 1 or label > page_size then return nil end
+    local selected = seg.selected_index or 0
+    local index = math.floor(selected / page_size) * page_size + label - 1
+    return menu_choice_at(seg, blocks, index, input)
+end
+
 -- 段内每个音节的起止，和 nova_sentences 的 syllables 同一套切法。
 -- 全拼末尾 1 字节的待定音节不算进来：伸缩、删词、block_chars 在这些块上安全地不生效。
 -- 2 字节的补全猜测是确定的音节，照常参与。
@@ -546,7 +580,9 @@ local function choose(env, seg, blocks, chosen, alt)
     -- 单字备选从块中间开始，只换光标处这个字。
     local from = alt.from or chosen.from
     local replaced = parse_records(ctx:get_property("nova_replaced"))
-    if from == 0 and alt.to == #input then
+    -- 只有当前段就是整段输入时，才能走“整段换备选并立即上屏”；
+    -- 前面已有已确认分段（seg._start > 0）时，备选只覆盖当前尾段，走 commit_alternative 的回落会只提交尾段并清空前文（nova-windows#50）。
+    if seg._start == 0 and from == 0 and alt.to == #input then
         -- 被换掉的是整段原来显示的字，树上几块都一样（规则 4）。
         commit_alternative(env, seg, alt.text, original_of(input, blocks, 0, #input, replaced), true)
         return
@@ -955,6 +991,7 @@ end
 -- 剩下的字母另成一段（o 开头的还会被符号表接走），要再按一次空格。这里一次上屏：前面的字 + 原样的字母。
 local function commit_with_raw_tail(env, seg)
     local ctx = env.engine.context
+    if seg._start ~= 0 then return false end
     local top = seg.menu:get_candidate_at(0)
     if not top or top._end >= seg._end then return false end
     local tail, text = ctx.input:sub(top._end + 1), top.text
@@ -1200,15 +1237,7 @@ local function func(key, env)
         end
         return is_focus and 1 or 2
     end
-    -- 用户翻页或移动高亮后，面板显示的是普通列表，按键归列表。
     local seg = ctx.composition:back()
-    if seg.selected_index > 0 then
-        if action == "commit" then
-            ctx:commit()
-            return 1
-        end
-        return 2
-    end
     -- 菜单空时过滤器没有运行，属性里还是上一次的树。
     if seg.menu:prepare(1) == 0 then
         if action == "commit" then
@@ -1217,8 +1246,39 @@ local function func(key, env)
         end
         return 2
     end
-    -- 列表刚打开、还停在第一项时也一样；空格/commit 除外，高亮的就是首选整句，照常由这里上屏。
-    if not is_commit and list_open(ctx) then return 2 end
+    -- 用户翻页或移动高亮后，面板显示的是普通列表：
+    -- 方向键/翻页等归 Rime；数字键和空格选部分词改走 Nova 固定词块，避免 Rime 拆段丢前文（nova-windows#50）。
+    local in_list = seg.selected_index > 0 or list_open(ctx)
+    local is_list_digit = (code >= 0x31 and code <= 0x39) or (action == "select_num" and step >= 1 and step <= 9)
+    if in_list then
+        if is_list_digit then
+            local blocks = parse_tree(tree)
+            local idx = action == "select_num" and step or (code - 0x30)
+            local chosen, alt = menu_choice(env, seg, blocks, idx, ctx.input:sub(seg._start + 1, seg._end))
+            if alt then
+                choose(env, seg, blocks, chosen, alt)
+                return 1
+            end
+            return 2
+        end
+        if seg.selected_index > 0 then
+            if is_commit then
+                local blocks = parse_tree(tree)
+                local input = ctx.input:sub(seg._start + 1, seg._end)
+                local chosen, alt = menu_choice_at(seg, blocks, seg.selected_index, input)
+                if alt and not (seg._start == 0 and (alt.from or chosen.from) == 0 and alt.to == #input) then
+                    choose(env, seg, blocks, chosen, alt)
+                    return 1
+                end
+            end
+            if action == "commit" then
+                ctx:commit()
+                return 1
+            end
+            return 2
+        end
+        if not is_commit then return 2 end
+    end
     if is_commit then
         -- 有打错键的原样字母块（标记 t）：第一次空格不上屏，先把多打、漏打的改法也算出来列成备选；
         -- 再按一次空格原样上屏，见 commit_with_raw_tail。
