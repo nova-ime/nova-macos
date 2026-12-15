@@ -423,7 +423,7 @@ aaaa	工
 
 给全拼和双拼方案提供内置之外的自定义模糊音 / 拼写规则。可选清单字段 `mode: append`（默认）或 `mode: replace`。
 
-常用的 11 对模糊音已经内置（设置 →「选项」→「模糊音」，各自一个开关，存在 `NovaFuzzy.<对>`，见 `NovaOptions.fuzzyPairs`），市场不再提供模糊音插件。装好的 algebra 插件在同一栏「自定义规则（插件）」下各有一个开关（Windows 版同样列在设置的「模糊音」里）。升级时开着的 algebra 插件若每条规则都是内置的某一对、代价是默认的 `1`，自动换成对应开关并关掉插件（`NovaOptions.migrateFuzzyPlugins`，只做一次）。示例见 nova-plugins 的 `examples/demo-algebra`。
+常用的 11 对模糊音已经内置（设置 →「选项」→「模糊音」，各自一个开关，存在 `NovaFuzzy.<对>`，见 `NovaOptions.fuzzyPairs`），1.0.6.3 起市场不再给新版本列出模糊音插件（`fuzzy-*` 在 `registry.json` 里带 `replaced_in_nova: 1.0.6.3`，只有 1.0.6.2 及以前的插件中心看得到）。装好的 algebra 插件在同一栏「自定义规则（插件）」下各有一个开关（Windows 版同样列在设置的「模糊音」里）。升级时开着的 algebra 插件若每条规则都是内置的某一对、代价是默认的 `1`，自动换成对应开关，插件记进 `NovaFuzzySuperseded`（`NovaOptions.migrateFuzzyPlugins`，只做一次）：插件保持开着，这个版本不加载、设置里也不列，退回 1.0.6.2 时模糊音照旧有。示例见 nova-plugins 的 `examples/demo-algebra`。
 
 - 必须包含 `rules.tsv`：UTF-8 文本，空行和行首 `#` 的注释行忽略，至少 1 条有效规则。
 - 每行格式：`<kind>\t<from>\t<to>[\t<cost>]`

@@ -208,7 +208,8 @@ enum NovaOptions {
   }
 
   /// 模糊音改成内置开关以后做一次：开着的 algebra 插件（市场的 fuzzy-mandarin、fuzzy-south、fuzzy-chuan）
-  /// 如果每条规则都是内置的某一对，就把这几对打开、把插件关掉，打字和原来一样。
+  /// 如果每条规则都是内置的某一对，就把这几对打开，并把插件记为「已被内置取代」：
+  /// 这个版本不再加载它，但插件保持开着，退回 1.0.6.2 时模糊音不丢。
   /// 有自己写的规则的插件不动（见 NovaPluginMigration.builtinFuzzyPairs）。
   static func migrateFuzzyPlugins(store: NovaPluginStore = .shared, defaults: UserDefaults = .standard) {
     guard !defaults.bool(forKey: NovaPluginMigration.fuzzyKey) else { return }
@@ -217,9 +218,23 @@ enum NovaOptions {
       guard let rules = try? String(contentsOf: plugin.url.appendingPathComponent("rules.tsv"), encoding: .utf8),
             let pairs = NovaPluginMigration.builtinFuzzyPairs(rules: rules, pairs: ids) else { continue }
       for id in pairs { defaults.set(true, forKey: "NovaFuzzy.\(id)") }
-      store.setEnabled(plugin, false)
+      var superseded = defaults.stringArray(forKey: NovaPluginMigration.fuzzySupersededKey) ?? []
+      if !superseded.contains(plugin.id) { superseded.append(plugin.id) }
+      defaults.set(superseded, forKey: NovaPluginMigration.fuzzySupersededKey)
     }
     defaults.set(true, forKey: NovaPluginMigration.fuzzyKey)
+  }
+
+  /// 完整版本号：CFBundleVersion（数字部分）加 Info.plist 的 NovaPrerelease，如 1.1.0-beta.2。
+  static var fullVersion: String {
+    let core = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+    let pre = Bundle.main.object(forInfoDictionaryKey: "NovaPrerelease") as? String ?? ""
+    return pre.isEmpty ? core : "\(core)-\(pre)"
+  }
+
+  /// 已被内置开关取代的模糊音插件（见 migrateFuzzyPlugins）。
+  static func fuzzySuperseded(_ defaults: UserDefaults = .standard) -> Set<String> {
+    Set(defaults.stringArray(forKey: NovaPluginMigration.fuzzySupersededKey) ?? [])
   }
 
   // 候选里的光标移动：每个动作从几组键里选一组，存在 NovaHotkey.<动作>，设给 Rime 的是 kb_<动作>_<预设>，
@@ -295,7 +310,8 @@ enum NovaOptions {
     let hookDirs = store.usable("hook").filter { store.isEnabled($0) }.map { $0.url.path + "/" }.joined(separator: "\n")
     let phraseDirs = store.usable("phrase").filter { store.isEnabled($0) }.map { $0.url.path + "/" }.joined(separator: "\n")
     let keymapDirs = store.usable("keymap").filter { store.isEnabled($0) }.map { $0.url.path + "/" }.joined(separator: "\n")
-    let algebraDirs = store.usable("algebra").filter { store.isEnabled($0) }.map { $0.url.path + "/" }.joined(separator: "\n")
+    let superseded = fuzzySuperseded()
+    let algebraDirs = store.usable("algebra").filter { store.isEnabled($0) && !superseded.contains($0.id) }.map { $0.url.path + "/" }.joined(separator: "\n")
     let punctDirs = store.usable("punct").filter { store.isEnabled($0) }.map { $0.url.path + "/" }.joined(separator: "\n")
     let activePrimary = store.usable("model").first { store.isEnabled($0) && $0.modelRole == "primary" }
     let lmModel = activePrimary.map { $0.url.appendingPathComponent("model.gguf").path } ?? ""
@@ -579,7 +595,8 @@ private final class NovaOptionsPane: NovaSettingsPane {
       view.removeFromSuperview()
     }
     let store = NovaPluginStore.shared
-    let plugins = store.usable("algebra")
+    let superseded = NovaOptions.fuzzySuperseded()
+    let plugins = store.usable("algebra").filter { !superseded.contains($0.id) }
     if plugins.isEmpty {
       customFuzzy.addArrangedSubview(NovaUI.wrapping(
         "内置之外的规则（某地口音、个人习惯）可以写成「拼写规则」插件，装好后会在这里出现开关。",
@@ -833,7 +850,8 @@ private final class NovaAboutPane: NovaSettingsPane {
 
   override func build() {
     stack.spacing = 14
-    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+    let version = NovaOptions.fullVersion
+    let beta = version.contains("-")
     let icon = NSImageView(image: NSApp.applicationIconImage)
     icon.imageScaling = .scaleProportionallyUpOrDown
     icon.translatesAutoresizingMaskIntoConstraints = false
@@ -841,13 +859,16 @@ private final class NovaAboutPane: NovaSettingsPane {
     stack.addArrangedSubview(NovaUI.hstack([
       icon,
       NovaUI.vstack([NovaUI.label("Nova 输入法", font: NovaUI.titleFont),
-                     NovaUI.label("版本 \(version)", color: .secondaryLabelColor, selectable: true)], spacing: 2)
+                     NovaUI.label(beta ? "版本 \(version)（测试版）" : "版本 \(version)", color: .secondaryLabelColor, selectable: true)], spacing: 2)
     ], spacing: 12, alignment: .centerY))
     stack.addArrangedSubview(section("更新", [
-      NovaUI.wrapping("Nova 不联网，也不会自己检查更新。想看有没有新版本，运行 nova-update 脚本，或者打开下载页。",
+      NovaUI.wrapping(beta
+                      ? "Nova 不联网，也不会自己检查更新。你装的是测试版：运行 nova-update 时加 --beta 才能收到下一个测试版（也会收到更新的正式版），或者在下载页找标着 Pre-release 的版本。"
+                      : "Nova 不联网，也不会自己检查更新。想看有没有新版本，运行 nova-update 脚本，或者打开下载页。",
                       width: NovaUI.contentWidth, color: .labelColor),
       NovaUI.hstack([NovaUI.link("nova-update", "https://github.com/nova-ime/nova-update"),
-                     NovaUI.link("下载页（Releases）", "https://github.com/nova-ime/nova-macos/releases/latest")], spacing: 16)
+                     NovaUI.link("下载页（Releases）", beta ? "https://github.com/nova-ime/nova-macos/releases"
+                                                       : "https://github.com/nova-ime/nova-macos/releases/latest")], spacing: 16)
     ]))
     stack.addArrangedSubview(section("链接", links.map(row)))
     let copy = NovaUI.button("复制") { button in

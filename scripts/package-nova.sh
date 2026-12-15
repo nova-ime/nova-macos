@@ -13,6 +13,9 @@ PKGDIR="$ROOT/package/nova"
 [ -d "$APP" ] || { echo "没有构建产物，先运行 scripts/build-nova.sh: $APP"; exit 1; }
 
 VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleVersion" "$APP/Contents/Info.plist")
+# 测试版：安装包文件名带后缀（Nova-1.0.6.3-beta.2.pkg），pkgbuild 的 --version 用数字部分
+PRE=$(/usr/libexec/PlistBuddy -c "Print NovaPrerelease" "$APP/Contents/Info.plist" 2>/dev/null || true)
+FULL_VERSION="$VERSION${PRE:+-$PRE}"
 STAGE="$OUT/pkgroot"
 rm -rf "$STAGE" "$OUT/nova-component.pkg"
 mkdir -p "$STAGE"
@@ -36,7 +39,7 @@ pkgbuild \
 sed "s/VERSION/$VERSION/" "$PKGDIR/distribution.xml" > "$OUT/distribution.xml"
 IDENTITY="${NOVA_INSTALLER_IDENTITY:-$(security find-identity -v \
   | sed -n 's/.*"\(Developer ID Installer: [^"]*\)".*/\1/p' | head -1)}"
-PKG="$OUT/Nova-$VERSION.pkg"
+PKG="$OUT/Nova-$FULL_VERSION.pkg"
 SIGN=()
 if [ -n "$IDENTITY" ]; then SIGN=(--sign "$IDENTITY" --timestamp); else echo "没有 Developer ID Installer 证书，安装包不签名。"; fi
 productbuild --distribution "$OUT/distribution.xml" --resources "$PKGDIR/resources" --package-path "$OUT" ${SIGN[@]+"${SIGN[@]}"} "$PKG"

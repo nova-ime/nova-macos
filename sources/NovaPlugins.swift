@@ -374,6 +374,48 @@ struct NovaPluginCheck {
     return out
   }
 
+  /// 版本号比较（Nova 本体、插件、市场索引共用一套规则，nova-update 两个脚本、Windows 的
+  /// NovaMarketplace.cpp 和这里保持一致）：
+  /// 写法是「数字.数字…」后面可以跟 -alpha.N、-beta.N、-rc.N；前面可带 v。
+  /// 先逐段比数字（少的段当 0，所以 1.1.0 == 1.1.0.0）；数字一样时 alpha < beta < rc < 正式版，再比 N。
+  /// 1.0.6.2 < 1.1.0-beta.1 < 1.1.0-beta.2 < 1.1.0-rc.1 < 1.1.0 < 1.1.0.1。
+  /// 不合这个写法的（老插件的随意版本号）退回只比数字。返回 -1 / 0 / 1。
+  static func compareVersions(_ a: String, _ b: String) -> Int {
+    func parse(_ v: String) -> (core: [Int], rank: Int, n: Int) {
+      let s = v.trimmingCharacters(in: .whitespaces)
+      let body = s.hasPrefix("v") || s.hasPrefix("V") ? String(s.dropFirst()) : s
+      let parts = body.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+      let coreText = String(parts[0])
+      let coreOK = !coreText.isEmpty && coreText.split(separator: ".", omittingEmptySubsequences: false)
+        .allSatisfy { !$0.isEmpty && $0.allSatisfy { $0 >= "0" && $0 <= "9" } }
+      guard coreOK else { return (versionTuple(v), 3, 0) }
+      let core = coreText.split(separator: ".").map { Int($0) ?? 0 }
+      guard parts.count == 2 else { return (core, 3, 0) }
+      let pre = parts[1].lowercased()
+      for (rank, stage) in ["alpha", "beta", "rc"].enumerated() where pre.hasPrefix(stage) {
+        let rest = pre.dropFirst(stage.count).drop { $0 == "." }
+        if rest.isEmpty { return (core, rank, 0) }
+        if rest.allSatisfy({ $0 >= "0" && $0 <= "9" }), let n = Int(rest) { return (core, rank, n) }
+      }
+      return (versionTuple(v), 3, 0)
+    }
+    let x = parse(a), y = parse(b)
+    for i in 0..<max(x.core.count, y.core.count) {
+      let p = i < x.core.count ? x.core[i] : 0
+      let q = i < y.core.count ? y.core[i] : 0
+      if p != q { return p < q ? -1 : 1 }
+    }
+    if x.rank != y.rank { return x.rank < y.rank ? -1 : 1 }
+    if x.n != y.n { return x.n < y.n ? -1 : 1 }
+    return 0
+  }
+
+  /// 测试版里的 Nova 版本号（1.1.0-beta.2）去掉后缀：插件的 min_nova 跟它比，
+  /// 这样测试版能装给正式版准备的插件（min_nova: 1.1.0）。
+  static func coreVersion(_ v: String) -> String {
+    String(v.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
+  }
+
   static func lines(_ data: Data, _ name: String, _ errors: inout [String]) -> [String] {
     guard var text = String(data: data, encoding: .utf8) else {
       errors.append("\(name) 不是 UTF-8")
@@ -467,7 +509,7 @@ struct NovaPluginCheck {
         errors.append("appearance 只能是 light 或 dark，现在是 \(av)")
       }
     }
-    if let minNova = m["min_nova"], Self.versionTuple(novaVersion).lexicographicallyPrecedes(Self.versionTuple(minNova)) {
+    if let minNova = m["min_nova"], Self.compareVersions(Self.coreVersion(novaVersion), minNova) < 0 {
       errors.append("要 Nova \(minNova) 以上")
     }
     for name in files.keys.sorted() {
@@ -1806,6 +1848,9 @@ enum NovaPluginMigration {
   }
 
   static let fuzzyKey = "NovaFuzzyMigrated"
+  /// 迁移时换成内置开关的插件 id。插件本身保持开着（退回 1.0.6.2 时模糊音照旧有），
+  /// 这个版本不再加载它，设置里也不列出。
+  static let fuzzySupersededKey = "NovaFuzzySuperseded"
 
   /// 一个 algebra 插件的 rules.tsv 如果每条规则都是内置模糊音的某一对（pairs 里的 "z-zh" 这种，两边不分先后），
   /// 返回这些对；有任何一条不是（syllable 规则、不在里面的声母韵母、罚分不是 1）返回 nil，插件按自己写的规则照旧生效。

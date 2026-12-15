@@ -20,6 +20,9 @@ struct MarketPlugin: Identifiable, Hashable, Decodable {
   let homepage: String
   let source: String
   let minNovaVersion: String
+  /// 只在索引里出现（不在 manifest 里）：插件从这个 Nova 版本起被本体取代，
+  /// 本机版本（去掉测试版后缀）大于等于它时插件中心不列出。
+  let replacedInNova: String
   let package: String
   let downloadURL: String
   let sha256: String
@@ -83,6 +86,7 @@ struct MarketPlugin: Identifiable, Hashable, Decodable {
     self.homepage = str(["homepage"])
     self.source = str(["source"])
     self.minNovaVersion = str(["min_nova", "min_nova_version", "minNovaVersion"])
+    self.replacedInNova = str(["replaced_in_nova"])
     self.package = str(["package", "path", "file"])
     self.downloadURL = str(["download_url", "downloadURL", "url"])
     self.sha256 = str(["sha256"])
@@ -373,7 +377,7 @@ final class MarketplaceClient {
   func downloadVerifiedPackage(entry: MarketPlugin, novaVersion: String,
                                progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
     if !entry.minNovaVersion.isEmpty,
-       NovaPluginCheck.versionTuple(novaVersion).lexicographicallyPrecedes(NovaPluginCheck.versionTuple(entry.minNovaVersion)) {
+       NovaPluginCheck.compareVersions(NovaPluginCheck.coreVersion(novaVersion), entry.minNovaVersion) < 0 {
       throw MarketplaceError.incompatibleNovaVersion(required: entry.minNovaVersion, current: novaVersion)
     }
 

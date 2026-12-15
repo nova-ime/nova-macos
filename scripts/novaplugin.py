@@ -261,6 +261,27 @@ def version_tuple(v):
     return tuple(int(x) for x in re.findall(r"[0-9]+", v))
 
 
+_VERSION_RE = re.compile(r"v?(\d+(?:\.\d+)*)(?:-(alpha|beta|rc)\.?(\d*))?")
+
+
+def compare_versions(a, b):
+    """和 Nova 的版本比较一致（Swift NovaPluginCheck.compareVersions、C++ NovaVersion.h）：
+    先逐段比数字（少的段当 0），数字一样时 alpha < beta < rc < 正式版，再比序号。
+    1.1.0-beta.2 < 1.1.0 == 1.1.0.0 < 1.1.0.1。看不懂的写法只比数字。返回 -1 / 0 / 1。"""
+    def key(v):
+        m = _VERSION_RE.fullmatch(v.strip())
+        if not m:
+            return list(version_tuple(v)), 3, 0
+        core = [int(x) for x in m.group(1).split(".")]
+        rank = {"alpha": 0, "beta": 1, "rc": 2}.get(m.group(2), 3)
+        return core, rank, int(m.group(3) or 0)
+    (ca, ra, na), (cb, rb, nb) = key(a), key(b)
+    n = max(len(ca), len(cb))
+    ka = (ca + [0] * (n - len(ca)), ra, na)
+    kb = (cb + [0] * (n - len(cb)), rb, nb)
+    return (ka > kb) - (ka < kb)
+
+
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -1008,7 +1029,7 @@ def check(files, manifest_text, syllables=None, base=None, folder_name=None):
         av = m["appearance"] if isinstance(m["appearance"], str) else ""
         if av not in ("light", "dark"):
             errors.append(f"appearance 只能是 light 或 dark，现在是 {av}")
-    if isinstance(m.get("min_nova"), str) and version_tuple(m["min_nova"]) > version_tuple(NOVA_VERSION):
+    if isinstance(m.get("min_nova"), str) and compare_versions(m["min_nova"], NOVA_VERSION) > 0:
         errors.append(f"要 Nova {m['min_nova']} 以上")
     for name in files:
         if not FILE_RE.match(name):

@@ -505,7 +505,7 @@ final class PluginsCenterViewController: NSViewController,
       return "H:" + title
     case .installed(let p):
       let hasUpd = store.availableUpdate(for: p) != nil
-      return "I:\(p.key)|\(p.version)|\(store.inUse(p))|\(store.isEnabled(p))|\(p.usable)|\(hasUpd)"
+      return "I:\(p.key)|\(p.version)|\(store.inUse(p))|\(store.isEnabled(p))|\(p.usable)|\(hasUpd)|\(store.isSuperseded(p))"
     case .market(let m):
       let inst = store.installedPlugin(id: m.id)
       let inUse = inst.map { store.inUse($0) } ?? false
@@ -651,7 +651,7 @@ final class PluginsCenterViewController: NSViewController,
       let dl = store.downloadingProgress[p.id] != nil
       return [
         "I", p.key, p.name, p.version, p.type, p.author, p.license, p.homepage, p.description, p.readme,
-        String(store.inUse(p)), String(store.isEnabled(p)), String(p.usable), updVer, String(dl),
+        String(store.inUse(p)), String(store.isEnabled(p)), String(p.usable), updVer, String(dl), String(store.isSuperseded(p)),
         p.settings.map { "\($0.key):\($0.type):\($0.defaultValue)" }.joined(separator: ","),
         p.problems.joined(separator: "|")
       ].joined(separator: "\u{1e}")
@@ -753,9 +753,10 @@ final class PluginsCenterViewController: NSViewController,
       rightControls.append(updateBtn)
     }
 
+    let superseded = store.isSuperseded(plugin)
     let enableSwitch = NSSwitch()
     enableSwitch.state = (inUse || store.isEnabled(plugin)) ? .on : .off
-    enableSwitch.isEnabled = !inUse && plugin.usable
+    enableSwitch.isEnabled = !inUse && plugin.usable && !superseded
     enableSwitch.onControlAction { [weak self] ctrl in
       let on = (ctrl as? NSSwitch)?.state == .on
       if !(self?.store.setEnabled(plugin, on) ?? false) {
@@ -766,6 +767,13 @@ final class PluginsCenterViewController: NSViewController,
 
     let headerRow = PluginsUI.hstack([titleCol, PluginsUI.spacer()] + rightControls, spacing: 10, alignment: .centerY)
     detailStack.addFullWidthItem(headerRow)
+
+    if superseded {
+      detailStack.addArrangedSubview(
+        PluginsUI.label("这个版本已内置模糊音，这些规则已换成 Nova 设置「选项 → 模糊音」里的开关，在那里开关。插件留着不再起作用，退回旧版本时继续生效；不需要可以删除。",
+                        font: PluginsUI.captionFont, color: .secondaryLabelColor)
+      )
+    }
 
     if inUse {
       detailStack.addArrangedSubview(
@@ -1349,6 +1357,8 @@ final class PluginsCenterViewController: NSViewController,
       pill = PluginsPillBadge("可更新", textColor: .systemOrange, fill: NSColor.systemOrange.withAlphaComponent(0.15))
     } else if !plugin.usable {
       pill = PluginsPillBadge("异常", textColor: .systemRed, fill: NSColor.systemRed.withAlphaComponent(0.14))
+    } else if store.isSuperseded(plugin) {
+      pill = PluginsPillBadge("已内置", textColor: .secondaryLabelColor, fill: NSColor.quaternaryLabelColor)
     } else if store.inUse(plugin) {
       pill = PluginsPillBadge("使用中", textColor: .systemGreen, fill: NSColor.systemGreen.withAlphaComponent(0.15))
     } else if store.isEnabled(plugin) {

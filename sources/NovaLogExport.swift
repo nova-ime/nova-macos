@@ -172,7 +172,9 @@ enum NovaLogExport {
     let bundle = Bundle.main
     out.append("Nova 星语 诊断信息")
     add("导出时间", format(now, "yyyy-MM-dd HH:mm:ss ZZZZZ"))
-    add("Nova 版本", bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?")
+    let pre = bundle.object(forInfoDictionaryKey: "NovaPrerelease") as? String ?? ""
+    let core = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+    add("Nova 版本", pre.isEmpty ? core : "\(core)-\(pre)（测试版）")
     add("程序位置", bundle.bundlePath.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
     add("macOS", ProcessInfo.processInfo.operatingSystemVersionString)
     add("CPU", "\(machine())\(isTranslated() ? "（Rosetta 转译）" : "")")

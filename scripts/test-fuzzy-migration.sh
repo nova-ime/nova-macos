@@ -1,5 +1,5 @@
 #!/bin/bash
-# 市场模糊音插件（已下架）→ 内置 11 对开关的升级迁移单测（NovaPluginMigration.builtinFuzzyPairs），规则写在 .swift 里。
+# 市场模糊音插件（1.0.6.3 起只给 1.0.6.2 及以前列出）→ 内置 11 对开关的升级迁移单测（NovaPluginMigration.builtinFuzzyPairs），规则写在 .swift 里。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT

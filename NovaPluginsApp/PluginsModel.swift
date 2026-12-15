@@ -154,6 +154,14 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
     return defaults.string(forKey: "NovaAux") ?? "aux-zrm"
   }
 
+  /// 升级时已换成内置模糊音开关的插件（Nova 设置写的 NovaFuzzySuperseded）：插件保持开着，
+  /// 好让退回 1.0.6.2 时模糊音不丢，但这个版本不加载它，开关也就没有作用。
+  func isSuperseded(_ plugin: NovaPlugin) -> Bool {
+    guard plugin.type == "algebra" else { return false }
+    CFPreferencesAppSynchronize(Self.suiteName as CFString)
+    return (defaults.stringArray(forKey: NovaPluginMigration.fuzzySupersededKey) ?? []).contains(plugin.id)
+  }
+
   func reloadFromHostState() {
     CFPreferencesAppSynchronize(Self.suiteName as CFString)
     reloadInstalled()
@@ -189,21 +197,23 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
   }
 
   static func isNewerVersion(_ candidate: String, than current: String) -> Bool {
-    let a = NovaPluginCheck.versionTuple(current)
-    let b = NovaPluginCheck.versionTuple(candidate)
-    if a.isEmpty || b.isEmpty { return candidate != current && !candidate.isEmpty }
-    let n = max(a.count, b.count)
-    for idx in 0..<n {
-      let va = idx < a.count ? a[idx] : 0
-      let vb = idx < b.count ? b[idx] : 0
-      if va != vb { return va < vb }
+    if NovaPluginCheck.versionTuple(current).isEmpty || NovaPluginCheck.versionTuple(candidate).isEmpty {
+      return candidate != current && !candidate.isEmpty
     }
-    return false
+    return NovaPluginCheck.compareVersions(candidate, current) > 0
+  }
+
+  /// 索引里 replaced_in_nova 不高于当前版本的插件已被本体取代（如 1.0.6.3 起内置模糊音），
+  /// 市场里不再列出；已装的照常在「已安装」里显示和使用。比较时去掉测试版后缀，
+  /// 所以 1.0.6.3-beta.1 也算 1.0.6.3，而 1.0.6.2 的补丁版 1.0.6.2.1 仍会列出。
+  func isRetired(_ entry: MarketPlugin) -> Bool {
+    guard !entry.replacedInNova.isEmpty else { return false }
+    return NovaPluginCheck.compareVersions(NovaPluginCheck.coreVersion(config.novaVersion), entry.replacedInNova) >= 0
   }
 
   func isCompatible(_ entry: MarketPlugin) -> Bool {
     guard !entry.minNovaVersion.isEmpty else { return true }
-    return !Self.isNewerVersion(entry.minNovaVersion, than: config.novaVersion)
+    return !Self.isNewerVersion(entry.minNovaVersion, than: NovaPluginCheck.coreVersion(config.novaVersion))
   }
 
   /// 已安装的用户插件在市场中有更新版本时返回对应 MarketPlugin。
@@ -290,7 +300,7 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
       do {
         let (reg, _) = try await marketClient.fetchRegistry()
         await MainActor.run {
-          self.marketPlugins = reg.plugins
+          self.marketPlugins = reg.plugins.filter { !self.isRetired($0) }
           self.marketUpdatedAt = reg.updatedAt
           self.marketLoading = false
           self.marketError = nil

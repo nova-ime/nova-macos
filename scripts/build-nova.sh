@@ -4,14 +4,23 @@
 # 构建后用 Developer ID 证书重新签名，并开启 Hardened Runtime。
 # 证书用 NOVA_SIGN_IDENTITY 指定；不指定时取钥匙串里第一张 "Developer ID Application" 证书。
 # 一张都没有就退回 ad-hoc 签名：能用，但系统把 Nova 当作来历不明的程序。
+#
+# 测试版：NOVA_PRERELEASE=beta.2 bash scripts/build-nova.sh，得到 1.0.6.3-beta.2。
+# CFBundleVersion 仍是数字部分（工程里的 CURRENT_PROJECT_VERSION，如 1.0.6.3），后缀写进 Info.plist 的
+# NovaPrerelease；「关于」、导出的日志、安装包文件名都显示完整版本号。GitHub Release 标成 prerelease。
+# 转正式版：同一个号码不带 NOVA_PRERELEASE 重新构建，1.0.6.3-beta.N 之后就是 1.0.6.3。
 set -euo pipefail
 cd "$(dirname "$0")/.."
+NOVA_PRERELEASE="${NOVA_PRERELEASE:-}"
+if [ -n "$NOVA_PRERELEASE" ] && ! [[ "$NOVA_PRERELEASE" =~ ^(alpha|beta|rc)\.[0-9]+$ ]]; then
+  echo "NOVA_PRERELEASE 要写成 beta.N（或 alpha.N、rc.N）：$NOVA_PRERELEASE" >&2; exit 1
+fi
 # librime 带 Nova 补丁，每次构建前确认补丁在、库是新编的（增量编译，几秒）
 scripts/build-librime.sh
 # GPT-2 插件每次都重编（几秒）。以前只拷 lib/rime-plugins 里现成的那份，nova_lm.cc 改了也没进安装包（1.0.5.5 前发现）。
 nova-lm/build.sh
 xcodebuild -project Squirrel.xcodeproj -scheme Squirrel -configuration Release \
-  -derivedDataPath build-release CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO build
+  -derivedDataPath build-release CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO NOVA_PRERELEASE="$NOVA_PRERELEASE" build
 
 APP=build-release/Build/Products/Release/Squirrel.app
 FW="$APP/Contents/Frameworks"

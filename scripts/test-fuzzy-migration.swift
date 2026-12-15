@@ -2,7 +2,7 @@ import Foundation
 // 模糊音插件 → 内置开关的迁移单测（NovaPluginMigration.builtinFuzzyPairs）。
 let ids = ["z-zh", "c-ch", "s-sh", "an-ang", "en-eng", "in-ing", "ian-iang", "uan-uang", "n-l", "f-h", "r-l"]
 func pairs(_ rules: String) -> [String]? { NovaPluginMigration.builtinFuzzyPairs(rules: rules, pairs: ids) }
-// 市场原来三个模糊音插件的 rules.tsv（已下架，模糊音改成内置开关；老用户装着的照这个迁）。
+// 市场原来三个模糊音插件的 rules.tsv（1.0.6.3 起模糊音改成内置开关，市场只给 1.0.6.2 及以前列出它们；老用户装着的照这个迁）。
 let legacy: [String: String] = [
   "fuzzy-mandarin": "# 普通话常见模糊音规则（双向生效）\ninitial\tzh\tz\ninitial\tch\tc\ninitial\tsh\ts\ninitial\tn\tl\n"
     + "final\tan\tang\nfinal\ten\teng\nfinal\tin\ting\nfinal\tian\tiang\nfinal\tuan\tuang\n",

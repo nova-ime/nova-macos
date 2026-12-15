@@ -108,7 +108,8 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, UNUser
     squirrelTraits.setCString(SquirrelApp.logDir.path(), to: \.log_dir)
     squirrelTraits.setCString("Squirrel", to: \.distribution_code_name)
     squirrelTraits.setCString("Nova 星语", to: \.distribution_name)
-    squirrelTraits.setCString(Bundle.main.object(forInfoDictionaryKey: kCFBundleVersionKey as String) as! String, to: \.distribution_version)
+    // 用完整版本号（1.1.0-beta.2）：librime 只在它变了时才重新部署，测试版之间 CFBundleVersion 都是 1.1.0。
+    squirrelTraits.setCString(NovaOptions.fullVersion, to: \.distribution_version)
     squirrelTraits.setCString("rime.squirrel", to: \.app_name)
     rimeAPI.setup(&squirrelTraits)
   }
