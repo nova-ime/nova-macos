@@ -62,24 +62,30 @@ for _, initial in ipairs({ "j", "q", "x", "y" }) do
     end
 end
 
--- 模糊音。只在全拼层展开：合法音节保留用户打的码，另外发布同字节长的变体码，
--- 由 nova_sentences 在查询时合并。分组名和 nova.schema.yaml 的开关一致。
+-- 模糊音（内置，11 对，各自一个开关）。合法音节保留用户打的码，另外发布同字节长的变体码，
+-- 由 nova_sentences 在查询时合并；全拼和双拼都用。分组名就是开关名，前端把打开的写进属性
+-- nova_fuzzy（逗号分隔，例如 "z-zh,in-ing"），见 fuzzy_groups。没打开的规则什么也不做。
+-- 声母和韵母的规则可以叠加（zang → zhang 要同时开 z-zh 和 an-ang）。
+-- 市场的 algebra 插件（自己写的规则）照旧能用，分组是 "algebra"。
 local FUZZY_INITIALS = {
-    { "zh", "z", "zcs" },
-    { "ch", "c", "zcs" },
-    { "sh", "s", "zcs" },
-    { "n", "l", "nl" },
-    { "f", "h", "fh" },
-    { "r", "l", "rl" },
+    { "zh", "z", "z-zh" },
+    { "ch", "c", "c-ch" },
+    { "sh", "s", "s-sh" },
+    { "n", "l", "n-l" },
+    { "f", "h", "f-h" },
+    { "r", "l", "r-l" },
 }
 local FUZZY_FINALS = {
-    { "ang", "an", "nasal" },
-    { "eng", "en", "nasal" },
-    { "ing", "in", "nasal" },
-    { "iang", "ian", "nasal" },
-    { "uang", "uan", "nasal" },
+    { "ang", "an", "an-ang" },
+    { "eng", "en", "en-eng" },
+    { "ing", "in", "in-ing" },
+    { "iang", "ian", "ian-iang" },
+    { "uang", "uan", "uan-uang" },
 }
-local FUZZY_GROUPS = { "zcs", "nasal", "nl", "fh", "rl" }
+local FUZZY_GROUPS = {}
+for _, list in ipairs({ FUZZY_INITIALS, FUZZY_FINALS }) do
+    for _, rule in ipairs(list) do FUZZY_GROUPS[rule[3]] = true end
+end
 -- 参考 nova_sentences 的 FUZZY_COST，单位和 log(quality) 一样；合并规则数越多罚得越重。
 local FUZZY_ALT_COST = 2.5
 -- 待定音节猜了一个完整音节后，其余高频补全的罚分（第 2 名起）。
@@ -292,10 +298,22 @@ local function sync_algebra(ctx)
     end
 end
 
--- 现在启用的模糊音分组（由 type: algebra 插件驱动），以及稳定的签名（改动时清 nova_sentences 缓存）。
+-- 现在启用的模糊音分组：前端设的 nova_fuzzy（内置的 11 对）加上 type: algebra 插件，
+-- 以及稳定的签名（改动时清 nova_sentences 缓存）。
 local function fuzzy_groups(ctx)
     sync_algebra(ctx)
     local set, names = {}, {}
+    local on = {}
+    for id in (ctx:get_property("nova_fuzzy") or ""):gmatch("[^,%s]+") do
+        if FUZZY_GROUPS[id] and not set[id] then
+            set[id] = true
+            on[#on + 1] = id
+        end
+    end
+    if #on > 0 then
+        table.sort(on)
+        names[#names + 1] = "builtin:" .. table.concat(on, "+")
+    end
     if T.has_algebra then
         set["algebra"] = true
         names[#names + 1] = "algebra:" .. (T.algebra_sig or ""):gsub("\n", "|")
@@ -505,6 +523,8 @@ local function segment(text, prev, after_abbr, fuzzy, partial, at_start)
     local best = {}
     for i = 0, n do best[i] = {} end
     best[0][prev] = { 0.0 }
+    -- fuzzy_tail[i]：从 i 到末尾是一个认了的模糊音拼法（全拼补全关着时），这段不再当没打完的音节。
+    local fuzzy_tail = {}
     for i = 0, n - 1 do
         for last, entry in pairs(best[i]) do
             local score = entry[1]
@@ -540,9 +560,14 @@ local function segment(text, prev, after_abbr, fuzzy, partial, at_start)
                                 pick = entry
                             end
                         end
-                        -- 本身还是某个音节的前缀时（zua 是 zuan 的前缀），留给待定音节逻辑：
+                        -- 在末尾、本身还是某个音节的前缀时（zua 是 zuan 的前缀），留给待定音节逻辑：
                         -- 主码猜最常用的补全，模糊前缀（zhua）作为备选，两边的字都能看到。
-                        if pick and not T.lp[s] then
+                        -- 后面还有字母时已经打完了：lenmin 的 len 是 ren，guidinghao 前面的 din 是 ding，
+                        -- 不能因为 len 是 leng 的前缀就不认，不然切成 len 原样留在候选里。
+                        -- 全拼补全关着时末尾没打完的音节不出字，留给待定音节就什么都看不到（guidin 只出「贵」），
+                        -- 这时末尾也按模糊音整音节算。
+                        if pick and (i + l < n or not partial or not T.lp[s]) then
+                            if i + l == n and T.lp[s] then fuzzy_tail[i] = true end
                             local bonus = i + l == n and FUZZY_SUFFIX_BONUS or 0
                             local v = score + bigram(last, pick.target) + FUZZY_TYPO * pick.cost + bonus
                             local old = best[i + l][pick.target]
@@ -571,7 +596,10 @@ local function segment(text, prev, after_abbr, fuzzy, partial, at_start)
         if not top or entry[1] > top then top, top_last, top_part = entry[1], last, nil end
     end
     local top_entry = top_last and top_last ~= "" and best[n][top_last]
-    local clean_end = top_entry and top_entry[5] == "s" and (top_entry[6] == nil or SYLL_ALIAS[top_entry[4]] == top_entry[6])
+    -- 末尾是认了的模糊音整音节（开着 s-sh 时 yunsuang 的 suang 是 shuang）也算完整收尾，
+    -- 不然会被拆成 suan + 待定的 g，和单打 suang 出「双」不一致。
+    local clean_end = top_entry and top_entry[5] == "s" and (top_entry[6] == nil or SYLL_ALIAS[top_entry[4]] == top_entry[6]
+        or (fuzzy ~= nil and not T.code[top_entry[4]] and T.fuzzy_typo[top_entry[4]] ~= nil))
     for i = math.max(0, n - T.maxl + 1), n - 1 do
         local part = text:sub(i + 1)
         local lp = T.lp[part]
@@ -580,7 +608,8 @@ local function segment(text, prev, after_abbr, fuzzy, partial, at_start)
         -- 已经能以完整音节收尾时，不让单字母待定尾巴（n/g/r）把它拆散：
         -- 否则 yigen / lianggen / suoyin / namen 会因为 yi+ge、suo+yi 词频太高被拆成 yi+ge+n，打不出「一根」「索引」。
         -- 别名（xv 是 xu）本身就是完整音节，和正规拼法一样不算没打完。
-        if lp and not T.code[SYLL_ALIAS[part] or part] and not (clean_end and #part == 1) then
+        -- 末尾这段已经按模糊音整音节认了（见上面 fuzzy_tail），不再和「没打完」比。
+        if lp and not T.code[SYLL_ALIAS[part] or part] and not (clean_end and #part == 1) and not fuzzy_tail[i] then
             for last, entry in pairs(best[i]) do
                 if not top or entry[1] + lp > top then top, top_i, top_last, top_part = entry[1] + lp, i, last, part end
             end

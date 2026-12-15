@@ -189,6 +189,8 @@ enum NovaLogExport {
     for toggle in NovaOptions.toggles {
       add("  选项 \(toggle.id)", NovaOptions.toggle(toggle.id) ? "开" : "关")
     }
+    let fuzzy = NovaOptions.fuzzyProperty
+    add("  模糊音", fuzzy.isEmpty ? "全关" : fuzzy)
 
     out.append("")
     out.append("[UserDefaults 里 Nova 开头的设置]")

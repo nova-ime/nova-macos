@@ -172,21 +172,23 @@ local sp_fangan = q.alt_splits("fangan", T.code["fang"] .. T.code["an"])
 assert(sp_fangan and sp_fangan[1] == T.code["fan"] .. T.code["gan"], "fangan should alt-split to fan+gan")
 assert(q.alt_splits("xi'an", T.code["xi"] .. T.code["an"]) == nil, "explicit apostrophe should not alt-split")
 
--- 7. Real fuzzy-south & fuzzy-chuan plugins include ian/iang and uan/uang rules.
-for i, pid in ipairs({ "fuzzy-south", "fuzzy-chuan" }) do
-    local pdir = "../nova-plugins/plugins/" .. pid .. "/"
-    local f = io.open(pdir .. "rules.tsv", "r")
-    if f then
-        f:close()
-        context.options.quanpin = true
-        context.properties.nova_plugins_gen = "real_" .. tostring(i)
-        context.properties.nova_algebra_dirs = pdir .. "\n"
-        local grp = q._groups(context)
-        assert(has_code(q._alternates({ raw = "xian", code = T.code["xian"], kind = "s" }, grp), T.code["xiang"]),
-            pid .. ": xian should alternate to xiang")
-        assert(has_code(q._alternates({ raw = "guan", code = T.code["guan"], kind = "s" }, grp), T.code["guang"]),
-            pid .. ": guan should alternate to guang")
-    end
+-- 7. 自定义 algebra 插件（市场原来的 fuzzy-south / fuzzy-chuan 那种写法）里的 ian/iang、uan/uang 规则照样生效。
+--    市场已下架这几个插件（模糊音改成内置开关），规则写在这里，用户自己写的插件仍走这条路。
+do
+    local pdir = tmp .. "/legacy_nasal/"
+    os.execute("mkdir -p " .. pdir)
+    local f = assert(io.open(pdir .. "rules.tsv", "w"))
+    f:write("initial\tzh\tz\ninitial\tch\tc\ninitial\tsh\ts\nfinal\tan\tang\nfinal\ten\teng\n",
+        "final\tin\ting\nfinal\tian\tiang\nfinal\tuan\tuang\n")
+    f:close()
+    context.options.quanpin = true
+    context.properties.nova_plugins_gen = "legacy_nasal"
+    context.properties.nova_algebra_dirs = pdir .. "\n"
+    local grp = q._groups(context)
+    assert(has_code(q._alternates({ raw = "xian", code = T.code["xian"], kind = "s" }, grp), T.code["xiang"]),
+        "custom algebra: xian should alternate to xiang")
+    assert(has_code(q._alternates({ raw = "guan", code = T.code["guan"], kind = "s" }, grp), T.code["guang"]),
+        "custom algebra: guan should alternate to guang")
 end
 
 os.execute("rm -rf " .. tmp)

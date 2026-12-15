@@ -1804,6 +1804,28 @@ enum NovaPluginMigration {
       defaults.set(true, forKey: switchesKey)
     }
   }
+
+  static let fuzzyKey = "NovaFuzzyMigrated"
+
+  /// 一个 algebra 插件的 rules.tsv 如果每条规则都是内置模糊音的某一对（pairs 里的 "z-zh" 这种，两边不分先后），
+  /// 返回这些对；有任何一条不是（syllable 规则、不在里面的声母韵母、罚分不是 1）返回 nil，插件按自己写的规则照旧生效。
+  static func builtinFuzzyPairs(rules: String, pairs: [String]) -> [String]? {
+    var known = [String: String]()
+    for id in pairs { known[id.split(separator: "-").map(String.init).sorted().joined(separator: "\t")] = id }
+    var out = [String]()
+    for raw in rules.components(separatedBy: "\n") {
+      let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      if line.isEmpty || line.hasPrefix("#") { continue }
+      let parts = line.components(separatedBy: "\t")
+      // 第 4 列是罚分（没写是 1，内置的每对也是 1）；写了别的罚分算自己写的规则。
+      let cost = parts.count >= 4 ? parts[3].trimmingCharacters(in: .whitespaces) : ""
+      guard parts.count == 3 || parts.count == 4, parts[0] == "initial" || parts[0] == "final",
+            cost.isEmpty || Double(cost) == 1,
+            let id = known[[parts[1], parts[2]].sorted().joined(separator: "\t")] else { return nil }
+      if !out.contains(id) { out.append(id) }
+    }
+    return out.isEmpty ? nil : out
+  }
 }
 
 // MARK: - 键位图

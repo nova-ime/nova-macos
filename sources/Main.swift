@@ -249,6 +249,8 @@ struct SquirrelApp {
       } else {
         // 内置方案改成插件之前的选择换成插件 id（只做一次），要在读辅助码、设选项之前。
         NovaPluginMigration.run()
+        // 开着的模糊音插件换成内置的模糊音开关（只做一次）。
+        NovaOptions.migrateFuzzyPlugins()
         NSApp.squirrelAppDelegate.setupRime()
         NSApp.squirrelAppDelegate.startRime(fullCheck: false)
         NSApp.squirrelAppDelegate.loadSettings()

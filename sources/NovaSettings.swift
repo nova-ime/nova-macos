@@ -185,6 +185,43 @@ enum NovaOptions {
     NotificationCenter.default.post(name: changed, object: nil)
   }
 
+  // 内置模糊音：11 对，各自一个开关，存在 NovaFuzzy.<对>，默认全关（全开整句反而略差）。
+  // 打开的对写进会话属性 nova_fuzzy（逗号分隔，例如 "z-zh,in-ing"），lua/nova_quanpin.lua 的 fuzzy_groups 按对启用，
+  // 全拼、双拼都生效。旧的 fuzzy_zcs 这些选项照旧固定下发关（见 coreToggles），不再读。
+  // ue/ve（jue 打成 jve）是固定的别名，不出开关。
+  static let fuzzyPairs: [(id: String, name: String)] = [
+    ("z-zh", "z ↔ zh"), ("c-ch", "c ↔ ch"), ("s-sh", "s ↔ sh"),
+    ("an-ang", "an ↔ ang"), ("en-eng", "en ↔ eng"), ("in-ing", "in ↔ ing"),
+    ("ian-iang", "ian ↔ iang"), ("uan-uang", "uan ↔ uang"), ("n-l", "n ↔ l"),
+    ("f-h", "f ↔ h"), ("r-l", "r ↔ l")
+  ]
+
+  static func fuzzyPair(_ id: String) -> Bool { UserDefaults.standard.bool(forKey: "NovaFuzzy.\(id)") }
+
+  static func setFuzzyPair(_ id: String, _ on: Bool) {
+    UserDefaults.standard.set(on, forKey: "NovaFuzzy.\(id)")
+    NotificationCenter.default.post(name: changed, object: nil)
+  }
+
+  static var fuzzyProperty: String {
+    fuzzyPairs.filter { fuzzyPair($0.id) }.map { $0.id }.joined(separator: ",")
+  }
+
+  /// 模糊音改成内置开关以后做一次：开着的 algebra 插件（市场的 fuzzy-mandarin、fuzzy-south、fuzzy-chuan）
+  /// 如果每条规则都是内置的某一对，就把这几对打开、把插件关掉，打字和原来一样。
+  /// 有自己写的规则的插件不动（见 NovaPluginMigration.builtinFuzzyPairs）。
+  static func migrateFuzzyPlugins(store: NovaPluginStore = .shared, defaults: UserDefaults = .standard) {
+    guard !defaults.bool(forKey: NovaPluginMigration.fuzzyKey) else { return }
+    let ids = fuzzyPairs.map { $0.id }
+    for plugin in store.usable("algebra") where store.isEnabled(plugin) {
+      guard let rules = try? String(contentsOf: plugin.url.appendingPathComponent("rules.tsv"), encoding: .utf8),
+            let pairs = NovaPluginMigration.builtinFuzzyPairs(rules: rules, pairs: ids) else { continue }
+      for id in pairs { defaults.set(true, forKey: "NovaFuzzy.\(id)") }
+      store.setEnabled(plugin, false)
+    }
+    defaults.set(true, forKey: NovaPluginMigration.fuzzyKey)
+  }
+
   // 候选里的光标移动：每个动作从几组键里选一组，存在 NovaHotkey.<动作>，设给 Rime 的是 kb_<动作>_<预设>，
   // 见 lua/nova_hotkeys.lua。不提供 Control+←/→：macOS 用它切桌面。
   struct HotkeyAction {
@@ -282,6 +319,7 @@ enum NovaOptions {
             ("nova_phrases_dirs", phraseDirs),
             ("nova_keymap_dirs", keymapDirs),
             ("nova_algebra_dirs", algebraDirs),
+            ("nova_fuzzy", fuzzyProperty),
             ("nova_punct_dirs", punctDirs),
             ("nova_lm_model", lmModel),
             ("nova_lm_tau", lmTau),
@@ -476,6 +514,10 @@ private final class NovaLayoutPane: NovaSettingsPane {
 private final class NovaOptionsPane: NovaSettingsPane {
   private static let coreToggleIDs: Set<String> = ["full_shape", "ascii_punct", "english"]
   private var boxes = [(id: String, button: NSButton)]()
+  private var fuzzyBoxes = [(id: String, button: NSButton)]()
+  /// 装好的拼写规则插件（type: algebra，用户自己写的模糊音规则），每个一个开关，跟着插件列表重建。
+  private let customFuzzy = NovaUI.vstack([], spacing: 6)
+  private var pluginObserver: NSObjectProtocol?
   private let frontend = NovaFrontendSection()
   private let inputStyle = NovaInputStyleSection()
   private var observer: NSObjectProtocol?
@@ -494,9 +536,27 @@ private final class NovaOptionsPane: NovaSettingsPane {
     stack.addFullWidth(frontend)
     stack.addArrangedSubview(NovaUI.label("中英切换：单按 Shift。", color: .secondaryLabelColor))
     stack.addFullWidth(NovaUI.separator())
+    stack.addArrangedSubview(NovaUI.headline("模糊音"))
+    stack.addArrangedSubview(NovaUI.wrapping(
+      "打开哪一对，这一对两边的拼法就都能打出字（zi 也出「知」）。全拼、双拼都生效。开得越多，正常打字时越容易出别的字，只开自己分不清的几对。",
+      width: NovaUI.contentWidth, color: .secondaryLabelColor))
+    let pairs = NovaOptions.fuzzyPairs
+    for start in stride(from: 0, to: pairs.count, by: 3) {
+      var row = [NSView]()
+      for pair in pairs[start..<min(start + 3, pairs.count)] {
+        let id = pair.id
+        let box = NovaUI.checkbox(pair.name) { NovaOptions.setFuzzyPair(id, $0) }
+        fuzzyBoxes.append((id, box))
+        row.append(NovaUI.fixedWidth(box, NovaUI.contentWidth / 3 - 8))
+      }
+      stack.addArrangedSubview(NovaUI.hstack(row))
+    }
+    stack.addFullWidth(customFuzzy)
+    rebuildCustomFuzzy()
+    stack.addFullWidth(NovaUI.separator())
     stack.addArrangedSubview(NovaUI.headline("扩展与插件"))
     stack.addArrangedSubview(NovaUI.wrapping(
-      "双拼简拼、邻键/顺序纠错、模糊音、五笔/小众双拼、更多辅助码、键位与模型等扩展均可在「Nova 插件中心」在线一键安装。",
+      "双拼简拼、邻键/顺序纠错、自定义拼写规则、五笔/小众双拼、更多辅助码、键位与模型等扩展均可在「Nova 插件中心」在线一键安装。",
       width: NovaUI.contentWidth, color: .secondaryLabelColor))
     stack.addArrangedSubview(NovaUI.button("打开插件中心…") { _ in
       NovaPluginsLauncher.open()
@@ -504,6 +564,36 @@ private final class NovaOptionsPane: NovaSettingsPane {
     refresh()
     observer = NotificationCenter.default.addObserver(forName: NovaOptions.changed, object: nil, queue: .main) { [weak self] _ in
       self?.refresh()
+    }
+    pluginObserver = NotificationCenter.default.addObserver(forName: NovaPluginStore.didChange, object: nil,
+                                                            queue: .main) { [weak self] _ in
+      self?.rebuildCustomFuzzy()
+      self?.refit()
+    }
+  }
+
+  /// 「模糊音」下面的自定义规则：每个拼写规则插件一个开关（名字，说明放在鼠标悬停里）；一个都没装时一句提示。
+  private func rebuildCustomFuzzy() {
+    for view in customFuzzy.arrangedSubviews {
+      customFuzzy.removeArrangedSubview(view)
+      view.removeFromSuperview()
+    }
+    let store = NovaPluginStore.shared
+    let plugins = store.usable("algebra")
+    if plugins.isEmpty {
+      customFuzzy.addArrangedSubview(NovaUI.wrapping(
+        "内置之外的规则（某地口音、个人习惯）可以写成「拼写规则」插件，装好后会在这里出现开关。",
+        width: NovaUI.contentWidth, color: .secondaryLabelColor))
+      return
+    }
+    customFuzzy.addArrangedSubview(NovaUI.label("自定义规则（插件）", color: .secondaryLabelColor))
+    for plugin in plugins {
+      let box = NovaUI.checkbox(plugin.name) { on in
+        NovaPluginStore.shared.setEnabled(plugin, on)
+      }
+      box.state = store.isEnabled(plugin) ? .on : .off
+      if !plugin.description.isEmpty { box.toolTip = plugin.description }
+      customFuzzy.addArrangedSubview(box)
     }
   }
 
@@ -514,6 +604,7 @@ private final class NovaOptionsPane: NovaSettingsPane {
 
   private func refresh() {
     for box in boxes { box.button.state = NovaOptions.toggle(box.id) ? .on : .off }
+    for box in fuzzyBoxes { box.button.state = NovaOptions.fuzzyPair(box.id) ? .on : .off }
     frontend.refresh()
     inputStyle.refresh()
   }
@@ -528,7 +619,7 @@ private final class NovaHelpPane: NovaSettingsPane {
       ("整句输入风格", "设置 → 选项里选。「一边输一边选」（默认）：模型照样看整句，但后面接着打字时只自动改最近几个字（「自动改字范围」，默认 2 个字），更早的字不再变，模型有不同看法时只标橙；「输入完再选」：每按一个键模型都可以改整句。"),
       ("没打完的字母", "末尾没打完的音节先不参与整句，前面的词不会跟着闪；打完再一起算。"),
       ("双拼简拼", "插件中心装「双拼简拼」：只打声母也出词（wm 出「我们」），放在备选里，首选不变。装「双拼简拼混输」：声母可以直接混在整句里打（小鹤：avwm 出「按照我们」，句末 tadcl 出「他到了」）。装「双拼单键出字」：只打一个字母也出字（a 出「啊」）。"),
-      ("模糊音", "插件中心装「普通话常见模糊音」「南方模糊音」或「川渝模糊音」：平翘舌、前后鼻音、n/l 互通，川渝版另有 f/h。全拼和所有双拼都能用。"),
+      ("模糊音", "设置 → 选项 → 模糊音里一对一对地勾：z/zh、c/ch、s/sh、n/l、f/h、r/l，an/ang、en/eng、in/ing、ian/iang、uan/uang。全拼和所有双拼都能用，默认全关，只开自己分不清的几对。别的规则可以写成拼写规则插件，装好后也在这里开关。"),
       ("中英切换", "单按 Shift。以大写字母开头直接打英文。"),
       ("邮箱、网址", "照常打 abc@qq.com、www.x.cn，整段原样上屏。")
     ]),

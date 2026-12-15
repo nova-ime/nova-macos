@@ -41,8 +41,10 @@ local env = { engine = { context = context } }
 english.init(env)
 local n = 0
 local function run(raw, expected, fuzzy, tree)
-    context.options.fuzzy_zcs, context.options.fuzzy_nasal = fuzzy, fuzzy
-    local units = q._tokenize(raw, "", false, "quanpin", fuzzy and { zcs = true, nasal = true } or nil)
+    -- 模糊音开着时：平翘舌和前后鼻音全开（内置开关的分组名，见 nova_quanpin 的 FUZZY_INITIALS）。
+    local groups = fuzzy and { ["z-zh"] = true, ["c-ch"] = true, ["s-sh"] = true, ["an-ang"] = true,
+        ["en-eng"] = true, ["in-ing"] = true, ["ian-iang"] = true, ["uan-uang"] = true } or nil
+    local units = q._tokenize(raw, "", false, "quanpin", groups)
     local code = ""
     for _, u in ipairs(units) do code = code .. u.code end
     context.input = code

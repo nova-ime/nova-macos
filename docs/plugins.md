@@ -421,7 +421,9 @@ aaaa	工
 
 ## 拼写规则插件（`type: algebra`）
 
-给全拼和双拼方案提供自定义模糊音 / 拼写规则。可选清单字段 `mode: append`（默认）或 `mode: replace`。
+给全拼和双拼方案提供内置之外的自定义模糊音 / 拼写规则。可选清单字段 `mode: append`（默认）或 `mode: replace`。
+
+常用的 11 对模糊音已经内置（设置 →「选项」→「模糊音」，各自一个开关，存在 `NovaFuzzy.<对>`，见 `NovaOptions.fuzzyPairs`），市场不再提供模糊音插件。装好的 algebra 插件在同一栏「自定义规则（插件）」下各有一个开关（Windows 版同样列在设置的「模糊音」里）。升级时开着的 algebra 插件若每条规则都是内置的某一对、代价是默认的 `1`，自动换成对应开关并关掉插件（`NovaOptions.migrateFuzzyPlugins`，只做一次）。示例见 nova-plugins 的 `examples/demo-algebra`。
 
 - 必须包含 `rules.tsv`：UTF-8 文本，空行和行首 `#` 的注释行忽略，至少 1 条有效规则。
 - 每行格式：`<kind>\t<from>\t<to>[\t<cost>]`
@@ -431,7 +433,7 @@ aaaa	工
 - 运行时（`lua/nova_quanpin.lua`）：
   - 按插件列表顺序（见「实现说明 · Lua 怎么知道用哪个方案」）读取所有开着的 algebra 插件，规则累加。
   - 读到 `mode: replace` 的插件时，先清空**它之前**的插件已经加载的规则，再加它自己的；排在它后面的插件照常追加。
-  - 内置的老模糊音规则（平翘舌、前后鼻音等）已经不再启用，现在生效的模糊音只有 algebra 插件提供的规则。
+  - 内置的 11 对按会话属性 `nova_fuzzy` 启用，和 algebra 插件的规则合在一起；`mode: replace` 只清插件规则，不影响内置开关。
   - 同一音节的声母规则和韵母规则可以叠加，叠加后的 cost 相加。
 
 ## 模型插件（`type: model`，1.0.6）

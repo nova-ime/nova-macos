@@ -365,16 +365,20 @@ int main(int argc, char** argv) {
     }
   }
 
-  // 10. Real-librime Quanpin fuzzy regression cases (fuzzy-mandarin).
-  if (argc >= 10 && argv[9][0] != '\0') {
-    std::string fdir = std::string(argv[9]) + "\n";
+  // 10. Real-librime Quanpin fuzzy regression cases. 跑两遍：内置模糊音开关（nova_fuzzy，普通话常见的 9 对，
+  //     argv[9]）；同样规则写成的自定义 algebra 插件（argv[10]，脚本在临时目录生成）。两条路都必须过。
+  for (int mode = 0; mode < 2 && argc >= 11; ++mode) {
+    const std::string pfx = mode == 0 ? "" : "algebra_";
+    const std::string pairs = mode == 0 ? argv[9] : "";
+    const std::string fdir = mode == 0 ? "" : std::string(argv[10]) + "\n";
     auto setup_qp_fuzzy = [&]() {
       api->clear_composition(sid);
       api->set_option(sid, "zrm", False);
       api->set_option(sid, "quanpin", True);
       api->set_property(sid, "nova_layout", "quanpin");
+      api->set_property(sid, "nova_fuzzy", pairs.c_str());
       api->set_property(sid, "nova_algebra_dirs", fdir.c_str());
-      api->set_property(sid, "nova_plugins_gen", "fuzzy_test");
+      api->set_property(sid, "nova_plugins_gen", mode == 0 ? "fuzzy_builtin" : "fuzzy_algebra");
       api->set_property(sid, "nova_hooks", "");
       api->set_property(sid, "nova_lm_reset", "1");
     };
@@ -399,21 +403,21 @@ int main(int argc, char** argv) {
     };
     for (const auto& tc : fuzzy_top1) {
       setup_qp_fuzzy();
-      expect_eq((std::string("fuzzy_") + tc.keys).c_str(), r.type_and_get_cand0(tc.keys), tc.want);
+      expect_eq((pfx + "fuzzy_" + tc.keys).c_str(), r.type_and_get_cand0(tc.keys), tc.want);
     }
 
     // Exact-vs-fuzzy balance: yishi -> 意识 with 意思 in tree; jingxin -> 精心 with 进行 in tree.
     setup_qp_fuzzy();
-    expect_eq("fuzzy_yishi_exact_top1", r.type_and_get_cand0("yishi"), "意识");
-    expect_eq("fuzzy_yishi_tree_has_yisi", r.get_tree().find("意思") != std::string::npos ? "1" : "0", "1");
+    expect_eq((pfx + "fuzzy_yishi_exact_top1").c_str(), r.type_and_get_cand0("yishi"), "意识");
+    expect_eq((pfx + "fuzzy_yishi_tree_has_yisi").c_str(), r.get_tree().find("意思") != std::string::npos ? "1" : "0", "1");
 
     setup_qp_fuzzy();
     r.commit_keys("shenme ");
-    expect_eq("fuzzy_shenme_yishi_ctx", r.type_and_get_cand0("yishi"), "意思");
+    expect_eq((pfx + "fuzzy_shenme_yishi_ctx").c_str(), r.type_and_get_cand0("yishi"), "意思");
 
     setup_qp_fuzzy();
-    expect_eq("fuzzy_jingxin_exact_top1", r.type_and_get_cand0("jingxin"), "精心");
-    expect_eq("fuzzy_jingxin_tree_has_jinxing", r.get_tree().find("进行") != std::string::npos ? "1" : "0", "1");
+    expect_eq((pfx + "fuzzy_jingxin_exact_top1").c_str(), r.type_and_get_cand0("jingxin"), "精心");
+    expect_eq((pfx + "fuzzy_jingxin_tree_has_jinxing").c_str(), r.get_tree().find("进行") != std::string::npos ? "1" : "0", "1");
 
     // 4-syllable fuzzy: zheshiduide surfaces 则是对的 in both nova_tree and candidate list.
     setup_qp_fuzzy();
@@ -428,20 +432,21 @@ int main(int argc, char** argv) {
         zcands_has = true;
     }
     api->free_context(&zctx);
-    expect_eq("fuzzy_zheshiduide_top1", zc0, "这是对的");
-    expect_eq("fuzzy_zheshiduide_tree_has_zeshi", r.get_tree().find("则是对的") != std::string::npos ? "1" : "0", "1");
-    expect_eq("fuzzy_zheshiduide_cands_has_zeshi", zcands_has ? "1" : "0", "1");
+    expect_eq((pfx + "fuzzy_zheshiduide_top1").c_str(), zc0, "这是对的");
+    expect_eq((pfx + "fuzzy_zheshiduide_tree_has_zeshi").c_str(), r.get_tree().find("则是对的") != std::string::npos ? "1" : "0", "1");
+    expect_eq((pfx + "fuzzy_zheshiduide_cands_has_zeshi").c_str(), zcands_has ? "1" : "0", "1");
 
     // Tab focus on promoted merged 2-syllable block (qinkuang).
     setup_qp_fuzzy();
     for (char c : std::string("qinkuang")) api->process_key(sid, (int)(unsigned char)c, 0);
     api->process_key(sid, 0xff09, 0);
     std::string tab_tree = r.get_tree();
-    expect_eq("fuzzy_qinkuang_tab_ok",
+    expect_eq((pfx + "fuzzy_qinkuang_tab_ok").c_str(),
               (tab_tree.find("情况") != std::string::npos && tab_tree.find("p1/") != std::string::npos) ? "1" : "0",
               "1");
 
     api->set_property(sid, "nova_algebra_dirs", "");
+    api->set_property(sid, "nova_fuzzy", "");
   }
 
   api->destroy_session(sid);
@@ -537,9 +542,11 @@ make_oom_hook "$TMP/oom_pcall" "oom_pcall" '    pcall(function()
     end)
     return { { text = "SURVIVED", quality = 9999 } }'
 
-FUZZY_MANDARIN=""
-if [ -d "$PLUGINS_REPO/fuzzy-mandarin" ]; then
-  FUZZY_MANDARIN="$PLUGINS_REPO/fuzzy-mandarin/"
-fi
+# 模糊音：内置开关（普通话常见的 9 对）和同样规则写成的自定义 algebra 插件各跑一遍（第 10 节）。
+FUZZY_PAIRS="z-zh,c-ch,s-sh,n-l,an-ang,en-eng,in-ing,ian-iang,uan-uang"
+FUZZY_ALGEBRA="$TMP/fuzzy_algebra/"
+mkdir -p "$FUZZY_ALGEBRA"
+printf 'id: test-fuzzy-algebra\ntype: algebra\nname: 测试规则\nversion: 1.0.0\nfiles:\n  rules.tsv: x\n' > "$FUZZY_ALGEBRA/manifest.yaml"
+printf 'initial\tzh\tz\ninitial\tch\tc\ninitial\tsh\ts\ninitial\tn\tl\nfinal\tan\tang\nfinal\ten\teng\nfinal\tin\ting\nfinal\tian\tiang\nfinal\tuan\tuang\n' > "$FUZZY_ALGEBRA/rules.tsv"
 
-(cd "$APP/Contents/MacOS" && "$TMP/test_invariants" "$TMP/shared" "$TMP/user" "$TMP/log" "$HOOKS" "$TMP/probe_hook/" "$TMP/oom_concat/" "$TMP/oom_gsub/" "$TMP/oom_pcall/" "$FUZZY_MANDARIN")
+(cd "$APP/Contents/MacOS" && "$TMP/test_invariants" "$TMP/shared" "$TMP/user" "$TMP/log" "$HOOKS" "$TMP/probe_hook/" "$TMP/oom_concat/" "$TMP/oom_gsub/" "$TMP/oom_pcall/" "$FUZZY_PAIRS" "$FUZZY_ALGEBRA")
