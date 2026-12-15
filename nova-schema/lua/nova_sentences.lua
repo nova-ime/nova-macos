@@ -6,6 +6,7 @@
 local bounds = require("nova_bounds")
 local dicts = require("nova_dicts")
 local learned = require("nova_learned")
+local learned_apps = require("nova_learned_apps")
 local quanpin = require("nova_quanpin")
 local hotkeys = require("nova_hotkeys")
 
@@ -963,10 +964,14 @@ learned_order = function(env, tokens, first, last)
             k = k + 1
         end
         if allowed then
-            if entry.rejected then
+            -- 在当前 App 里被退回过（nova_learned_apps 次数 0）：这个 App 里按被退回排。
+            if entry.rejected or learned_apps.rejected(env.learned_app, code, entry.text) then
                 rejected[#rejected + 1] = entry.text
             else
-                active[#active + 1] = { text = entry.text, score = lexicon_score(entry.text) + (entry.picks or 1) }
+                -- 在当前 App 里手动选过的再加一点分（nova_learned_apps，有上限），没选过时是 0。
+                local app_bonus = learned_apps.bonus(env.learned_app, code, entry.text)
+                active[#active + 1] = { text = entry.text,
+                                        score = lexicon_score(entry.text) + (entry.picks or 1) + app_bonus }
             end
         end
     end
@@ -2088,7 +2093,8 @@ local function init(env)
     env.cache, env.cache_size, env.weights, env.decoded = {}, 0, {}, {}
     env.raw, env.raw_size = {}, 0
     env.orig, env.aux_chars = {}, {}  -- 学到的词用：原首选、辅助码筛出的字，都跟着 raw 清
-    env.learned_gen = learned.generation()
+    env.learned_gen = learned.generation() .. "/" .. learned_apps.generation() .. "/"
+    env.learned_app = ""
     env.alt, env.alt_prop, env.fuzzy_sig = {}, "", ""
     -- contextual_suggestions 打开时，翻译器按上一次上屏的文字调整分数（poet.h 的 ContextualWeighted），
     -- 上屏后缓存里的分数就过期了，清掉。Esc / 退格清空时同步清理，避免未上屏堆积拖慢 Lua GC。
@@ -2153,9 +2159,14 @@ local function func(input, env)
     end
     -- 学到的词（nova_learned）变了（上屏学到、删词、退格作废、别的会话写的）：缓存里的词还是旧的，清掉。
     learned.refresh()
-    if fuzzy_sig ~= env.fuzzy_sig or dicts.sync(context) or learned.generation() ~= env.learned_gen then
+    learned_apps.refresh()
+    -- 换了 App、或按 App 记的学词变了：学到的词的先后可能不同，缓存一样要清。
+    local learned_app = context:get_property("nova_lm_app") or ""
+    local learned_gen = learned.generation() .. "/" .. learned_apps.generation() .. "/" .. learned_app
+    if fuzzy_sig ~= env.fuzzy_sig or dicts.sync(context) or learned_gen ~= env.learned_gen then
         env.fuzzy_sig = fuzzy_sig
-        env.learned_gen = learned.generation()
+        env.learned_gen = learned_gen
+        env.learned_app = learned_app
         env.cache, env.cache_size, env.weights, env.decoded = {}, 0, {}, {}
     end
     -- 重新出候选就回到树，见 nova_tree_keys 的 list_open。

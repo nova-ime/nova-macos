@@ -20,6 +20,8 @@
 #      词表内的词（归档、按钮）空格上屏照旧记；
 #   K、P. 删词：记忆里有刘荣，Shift+Delete 删掉后记忆里没有了，句子里不再出；同一段上文里删掉的词不再有复制加分；
 #   R、R2. 换掉（退回）：记忆里有刘荣，换回六榕上屏后记忆里没有刘荣（整段换备选、句子里换各一个）；
+#   H2. 按 App 记：nova_learned_apps.txt、nova_lm/personal_memory_apps.tsv 另记一份，全局的照旧；
+#   L. 不学词的地方（nova_learn_off=1）：什么都不记；
 #   U. 上屏后紧跟退格：记忆回到上屏前（预先放好的条目原样、这次加的撤掉），上文去掉这次上屏的字（候选和上屏前一样）；
 #      隔了别的键不撤；P2：前端随后同步的上文为准，这次上屏记下的「用户选过」撤掉。
 # 编码和期望都先用引擎实际跑过（自然码双拼）。
@@ -759,6 +761,44 @@ line_match h_alt_remembered nova_lm/personal_memory.tsv ^星雨\t1.5\t[0-9]+$
 line_match h_lexicon_remembered nova_lm/personal_memory.tsv ^归档\t1\t[0-9]+$
 line_match h_lexicon_remembered_2 nova_lm/personal_memory.tsv ^按钮\t1\t[0-9]+$
 line_match h_aux_remembered nova_lm/personal_memory.tsv ^刘融\t1.5\t[0-9]+$
+EOF
+
+# H2. 按 App 记：前端设了 nova_lm_app 时，学到的词另记一份在 nova_learned_apps.txt，
+#     GPT-2 的个人记忆另记一份在 nova_lm/personal_memory_apps.tsv（App<Tab>词<Tab>次数<Tab>日），全局的照旧记。
+run_case H2 "$TMP/user-h2" << 'EOF'
+set nova_lm_app com.example.notes
+reset
+keys lqrs{home}{tab}[22{space}
+commit h2_tree_pick 刘荣
+reset
+keys gvdhannq{space}
+commit h2_lexicon 归档按钮
+EOF
+run_case H2-restart "$TMP/user-h2" << 'EOF'
+line_match h2_learned_app nova_learned_apps.txt ^com.example.notes\tlqrs\t刘荣\t1\t[0-9]+$
+line_match h2_learned_global nova_learned.txt ^lqrs\t刘荣\t[0-9]+\t0$
+line_match h2_memory_app nova_lm/personal_memory_apps.tsv ^com.example.notes\t归档\t1\t[0-9]+$
+line_match h2_memory_app_pick nova_lm/personal_memory_apps.tsv ^com.example.notes\t刘荣\t1.5\t[0-9]+$
+line_match h2_memory_global nova_lm/personal_memory.tsv ^归档\t1\t[0-9]+$
+EOF
+
+# L. 不学词的地方（前端设 nova_learn_off=1：安全文本框、密码管理器）：逐字选、空格上屏都照常上屏，
+#    但学到的词、按 App 记的、GPT-2 的个人记忆都不记。
+run_case L "$TMP/user-l" << 'EOF'
+set nova_lm_app com.example.vault
+set nova_learn_off 1
+reset
+keys lqrs{home}{tab}[22{space}
+commit l_tree_pick 刘荣
+reset
+keys gvdhannq{space}
+commit l_lexicon 归档按钮
+EOF
+run_case L-restart "$TMP/user-l" << 'EOF'
+file_lacks l_not_learned nova_learned.txt 刘荣
+path_missing l_no_app_file nova_learned_apps.txt
+path_missing l_no_app_memory nova_lm/personal_memory_apps.tsv
+path_missing l_no_memory nova_lm/personal_memory.tsv
 EOF
 
 # P. 删词也清复制加分：辅助码选出词表外的「刘融」上屏，同一段上文里接着空格上屏 4 句别的话（刘融离开 GPT-2 看的那几十个字，

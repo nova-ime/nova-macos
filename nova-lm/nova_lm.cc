@@ -1330,7 +1330,9 @@ class NovaLmFilter : public rime::Filter {
       history_.erase(0, keep_from);
       last_commit_time_ = history_.empty() ? std::chrono::steady_clock::time_point{} : now;
       undo_.history_after = history_;
-      if (personal_memory_ || copy_bias_) {
+      // nova_learn_off=1 (set by the frontend in secure fields and password managers): learn nothing from this commit.
+      const bool learn_off = ctx->get_property("nova_learn_off") == "1";
+      if (!learn_off && (personal_memory_ || copy_bias_)) {
         u32string clean_commit;
         vector<bool> clean_chosen;
         clean_commit.reserve(text.size());
@@ -1417,6 +1419,8 @@ class NovaLmFilter : public rime::Filter {
     }
     if (string app = ctx->get_property("nova_lm_app"); !app.empty() && app != app_id_) {
       app_id_ = std::move(app);
+      // Per-app personal memory (personal_memory_apps.tsv) adds to the bonus only in the app it was learned in.
+      if (personal_memory_ && !app_mem_.empty()) rebuild_mem_index();
     }
     auto m = ready();
     if (!m) {
@@ -3040,8 +3044,52 @@ class NovaLmFilter : public rime::Filter {
     return (rime::Service::instance().deployer().user_data_dir / "nova_lm" / "personal_memory.tsv").string();
   }
 
+  static string personal_memory_apps_path() {
+    return (rime::Service::instance().deployer().user_data_dir / "nova_lm" / "personal_memory_apps.tsv").string();
+  }
+
+  // app_mem_ key: the app id (nova_lm_app), a tab, the word.
+  u32string app_key(const u32string &w) const { return decode(app_id_) + U'\t' + w; }
+
+  void load_personal_memory_apps() {
+    app_mem_.clear();
+    std::ifstream in(personal_memory_apps_path());
+    if (!in) return;
+    const int64_t today = current_day();
+    string line;
+    while (std::getline(in, line)) {
+      if (line.empty() || line[0] == '#') continue;
+      auto f = split(line, '\t');
+      if (f.size() < 4 || f[0].empty()) continue;
+      u32string w = decode(f[1]);
+      if (w.size() < 2 || w.size() > 4) continue;
+      float cnt = strtof(f[2].c_str(), nullptr);
+      int64_t day = strtoll(f[3].c_str(), nullptr, 10);
+      if (cnt <= 0.f) continue;
+      double age = std::max<double>(0.0, (double)(today - day));
+      float decayed = cnt * (float)std::exp(-age / 30.0);
+      if (decayed >= 0.25f) app_mem_[decode(f[0]) + U'\t' + w] = {decayed, today};
+    }
+  }
+
+  void save_personal_memory_apps() {
+    string tmp = personal_memory_apps_path() + ".tmp";
+    std::ofstream out(tmp, std::ios::trunc);
+    if (!out) return;
+    out << "# Nova per-app personal memory (app\\tword\\tcount\\tday)\n";
+    for (const auto &[k, e] : app_mem_) {
+      size_t tab = k.find(U'\t');
+      if (tab == u32string::npos || e.count < 0.25f) continue;
+      out << encode(k.substr(0, tab)) << '\t' << encode(k.substr(tab + 1)) << '\t' << e.count << '\t' << e.day << '\n';
+    }
+    out.close();
+    std::error_code ec;
+    std::filesystem::rename(tmp, personal_memory_apps_path(), ec);
+  }
+
   void load_personal_memory() {
     personal_mem_.clear();
+    load_personal_memory_apps();
     std::ifstream in(personal_memory_path());
     if (!in) return;
     const int64_t today = current_day();
@@ -3075,6 +3123,7 @@ class NovaLmFilter : public rime::Filter {
     }
     out.close();
     std::filesystem::rename(tmp, personal_memory_path(), ec);
+    save_personal_memory_apps();
   }
 
   // ---- What the user chose, and the Lua side's undo / forget (nova_learn, nova_pairs) ----
@@ -3095,6 +3144,11 @@ class NovaLmFilter : public rime::Filter {
     if (!undo_.valid) return;
     auto it = personal_mem_.find(w);
     undo_.memory.emplace(w, it == personal_mem_.end() ? std::make_pair(false, PersonalEntry{}) : std::make_pair(true, it->second));
+  }
+  void keep_app_memory(const u32string &key) {
+    if (!undo_.valid) return;
+    auto it = app_mem_.find(key);
+    undo_.app_memory.emplace(key, it == app_mem_.end() ? std::make_pair(false, PersonalEntry{}) : std::make_pair(true, it->second));
   }
   void keep_chosen(const u32string &w) {
     if (!undo_.valid) return;
@@ -3157,6 +3211,17 @@ class NovaLmFilter : public rime::Filter {
       keep_chosen(w);
       keep_forgotten(w);
       if (personal_mem_.erase(w)) memory = true;
+      const u32string suffix = U'\t' + w;
+      for (auto it = app_mem_.begin(); it != app_mem_.end();) {
+        const u32string &k = it->first;
+        if (k.size() > suffix.size() && k.compare(k.size() - suffix.size(), suffix.size(), suffix) == 0) {
+          keep_app_memory(k);
+          it = app_mem_.erase(it);
+          memory = true;
+        } else {
+          ++it;
+        }
+      }
       chosen_oov_.erase(w);
       doc_bias_.erase(w);
       forgotten_.insert(w);
@@ -3185,6 +3250,10 @@ class NovaLmFilter : public rime::Filter {
       if (was.first) personal_mem_[w] = was.second;
       else personal_mem_.erase(w);
     }
+    for (const auto &[k, was] : undo_.app_memory) {
+      if (was.first) app_mem_[k] = was.second;
+      else app_mem_.erase(k);
+    }
     for (const auto &[w, was] : undo_.chosen) {
       if (was.first) chosen_oov_[w] = was.second;
       else chosen_oov_.erase(w);
@@ -3199,7 +3268,7 @@ class NovaLmFilter : public rime::Filter {
       history_clipped_word_ = undo_.clipped_before;
       last_commit_time_ = undo_.time_before;
     }
-    const bool memory = !undo_.memory.empty();
+    const bool memory = !undo_.memory.empty() || !undo_.app_memory.empty();
     undo_ = CommitUndo{};
     doc_bias_src_.clear();
     rebuild_mem_index();
@@ -3298,8 +3367,27 @@ class NovaLmFilter : public rime::Filter {
       e.count = std::min(100.f, e.count + (cnt == 0 ? 1.5f : 1.0f));
       e.day = today;
       touched = true;
+      if (!app_id_.empty()) {
+        const u32string key = app_key(w);
+        keep_app_memory(key);
+        auto &a = app_mem_[key];
+        if (a.day > 0 && today > a.day) a.count *= (float)std::exp(-(double)(today - a.day) / 30.0);
+        a.count = std::min(100.f, a.count + (cnt == 0 ? 1.5f : 1.0f));
+        a.day = today;
+      }
     });
     if (!touched) return;
+    if (app_mem_.size() > 4096) {  // same pruning as the global table
+      vector<std::pair<float, u32string>> items;
+      items.reserve(app_mem_.size());
+      for (const auto &[k, e] : app_mem_) items.emplace_back(e.count, k);
+      std::nth_element(items.begin(), items.begin() + 1024, items.end(),
+                       [](const auto &a, const auto &b) { return a.first < b.first; });
+      for (size_t k = 0; k < 1024; ++k) {
+        keep_app_memory(items[k].second);
+        app_mem_.erase(items[k].second);
+      }
+    }
     // Cap table at 4096 entries by pruning lowest-count items.
     if (personal_mem_.size() > 4096) {
       vector<std::pair<float, u32string>> items;
@@ -3371,8 +3459,16 @@ class NovaLmFilter : public rime::Filter {
       vec.emplace_back(w, bonus);
     };
     for (const auto &[w, b] : doc_bias_) insert_word(w, b);
+    const u32string app_prefix = app_id_.empty() || app_mem_.empty() ? u32string() : decode(app_id_) + U'\t';
     for (const auto &[w, e] : personal_mem_) {
-      if (e.count >= 1.0f) insert_word(w, std::min(2.0f, 0.55f * std::log1p(e.count)));
+      if (e.count < 1.0f) continue;
+      float bonus = std::min(2.0f, 0.55f * std::log1p(e.count));
+      // Learned in the current app as well: a little more, capped (0 when the app never chose it).
+      if (!app_prefix.empty()) {
+        auto it = app_mem_.find(app_prefix + w);
+        if (it != app_mem_.end() && it->second.count >= 1.0f) bonus += std::min(0.8f, 0.35f * std::log1p(it->second.count));
+      }
+      insert_word(w, bonus);
     }
   }
 
@@ -5600,6 +5696,8 @@ class NovaLmFilter : public rime::Filter {
     int64_t day = 0;
   };
   std::unordered_map<u32string, PersonalEntry> personal_mem_;
+  // Per-app copy of personal memory, key app + '\t' + word (personal_memory_apps.tsv); see rebuild_mem_index.
+  std::unordered_map<u32string, PersonalEntry> app_mem_;
   // Out-of-lexicon runs the user chose (value: when, for pruning); only these get copy bias, see note_chosen.
   std::unordered_map<u32string, uint64_t> chosen_oov_;
   uint64_t chosen_seq_ = 0;
@@ -5612,6 +5710,7 @@ class NovaLmFilter : public rime::Filter {
   struct CommitUndo {
     bool valid = false;
     std::unordered_map<u32string, std::pair<bool, PersonalEntry>> memory;
+    std::unordered_map<u32string, std::pair<bool, PersonalEntry>> app_memory;
     std::unordered_map<u32string, std::pair<bool, uint64_t>> chosen;
     std::unordered_map<u32string, bool> forgotten;
     u32string history_before, history_after;

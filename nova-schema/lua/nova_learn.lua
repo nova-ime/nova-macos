@@ -17,8 +17,13 @@
 -- GPT-2 插件（nova_lm_filter）自己也记用户上屏过的词（复制加分、个人记忆，见 nova-lm/nova_lm.cc）。
 -- 退回（reject）、删词（unlearn）的词同样要它忘掉：写进 ctx 属性 nova_lm_forget（每行一个词，可以攒几个），
 -- 它在下一次处理候选或上屏时读走、清空。写在改存储之前：存储写不进去时它照样忘掉。
+-- 学到的词同时记下是在哪个 App 里选的（nova_learned_apps，按 App 加分）；App 取前端设的 nova_lm_app。
+-- 退回：别的 App 还在用这个词时只在当前 App 里退回（见 run）。
+-- 前端设了 nova_learn_off=1（密码管理器这类 App）时不记新东西：learn、put_bound 跳过，
+-- 退回、删词这些「忘掉」的动作照做。
 local bounds = require("nova_bounds")
 local learned = require("nova_learned")
+local learned_apps = require("nova_learned_apps")
 local pairs_store = require("nova_pairs")
 
 local M = {}
@@ -42,21 +47,35 @@ local function forget_in_lm(env, text)
 end
 
 local function run(env, actions, seg, result)
+    local ctx = env.engine.context
+    local off = ctx:get_property("nova_learn_off") == "1"
+    local app = ctx:get_property("nova_lm_app") or ""
     for _, action in ipairs(actions or {}) do
         if result.selected then return end
         local op = action.op
         if op == "put_bound" then
-            bounds.put(action.left, action.ltext, action.right, action.rtext)
+            if not off then bounds.put(action.left, action.ltext, action.right, action.rtext) end
         elseif op == "drop_bound" then
             bounds.drop(bounds.key_of(action.left, action.right))
         elseif op == "learn" then
-            learned.put(action.code, action.text)
+            if not off then
+                learned.put(action.code, action.text)
+                learned_apps.put(app, action.code, action.text)
+            end
         elseif op == "reject" then
-            forget_in_lm(env, action.text)
-            learned.reject(action.code, action.text)
+            -- 别的 App 还在用它（在那里选过、没被退回）：只在这个 App 里退回，全局的和 GPT-2 的记忆不动，
+            -- 不然在 A 里换掉的词，回到常用它的 B 里也掉下去。没有 App 时照旧全局退回。
+            local elsewhere = app ~= "" and learned_apps.used_elsewhere(app, action.code, action.text)
+            learned_apps.reject(app, action.code, action.text)
+            if not elsewhere then
+                forget_in_lm(env, action.text)
+                learned.reject(action.code, action.text)
+            end
         elseif op == "unlearn" then
             forget_in_lm(env, action.text)
-            if learned.remove(action.code, action.text) then result.cleared = result.cleared + 1 end
+            local a = learned.remove(action.code, action.text)
+            local b = learned_apps.remove(action.code, action.text)
+            if a or b then result.cleared = result.cleared + 1 end
         elseif op == "drop_bounds_of" then
             result.cleared = result.cleared + bounds.drop_block(action.code, action.text)
         elseif op == "unpair" then

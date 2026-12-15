@@ -32,6 +32,9 @@ final class SquirrelInputController: IMKInputController {
   private var chordDuration: TimeInterval = 0
   private var idleTimer: Timer?
   private var currentApp: String = ""
+  // 上次设给 Rime 的 nova_learn_off（和设给的会话），变了才再设。
+  private var learnOff = false
+  private var learnOffSession: RimeSessionId = 0
   // 全拼时左 Shift 切英文：记录按下时间，判断是短按切换还是配合别的键。
   private var leftShiftTime: Date?
   private var leftShiftUsed = false
@@ -131,6 +134,7 @@ final class SquirrelInputController: IMKInputController {
       updateAppOptions()
       updateInlineMode()
     }
+    updateLearnOff()
 
     switch event.type {
     case .flagsChanged:
@@ -683,6 +687,8 @@ private extension SquirrelInputController {
     expectedCursorLocation = NSNotFound
 
     if session != 0 {
+      // 新会话没有 nova_lm_app：按 App 学词、GPT-2 的按 App 记忆都要它（handle 里只在换 App 时设）。
+      if !app.hasPrefix("UnknownApp") { rimeAPI.set_property(session, "nova_lm_app", app) }
       updateAppOptions()
       applyNovaOptions()
     }
@@ -1010,5 +1016,26 @@ private extension SquirrelInputController {
     let content = NovaContent(view)
     NovaUILog.record(letters: content.letters, first: content.candidates.isEmpty ? content.preedit : candidates[0], blocks: content.blocks)
     panel.update(content)
+  }
+}
+
+// MARK: - 不学词的地方
+
+extension SquirrelInputController {
+  // 这些 App 里不学词（学到的词、按 App 记的、GPT-2 的个人记忆都不记），照常出字。
+  static let learnBlockedApps: Set<String> = [
+    "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop",
+    "org.keepassxc.keepassxc", "com.apple.keychainaccess", "com.apple.Passwords",
+  ]
+
+  // 每个键看一次：在上面这些 App 里时设 nova_learn_off=1，nova_learn、nova_pairs、nova-lm 都不记这次上屏。
+  // 变了才设；换了会话重设。不看 IsSecureEventInputEnabled()：它是全系统的，终端开着「安全键盘输入」时
+  // 会一直是真，用户就再也学不到词（和 clearForLockScreen 不看它是同一个原因）；密码框本来也不走输入法。
+  func updateLearnOff() {
+    let off = Self.learnBlockedApps.contains(currentApp)
+    if off == learnOff && learnOffSession == session { return }
+    learnOff = off
+    learnOffSession = session
+    rimeAPI.set_property(session, "nova_learn_off", off ? "1" : "")
   }
 }
