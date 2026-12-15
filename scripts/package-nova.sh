@@ -45,6 +45,12 @@ rm -rf "$STAGE" "$OUT/nova-component.pkg" "$OUT/distribution.xml"
 if [ -n "$IDENTITY" ] && [ -n "${NOVA_NOTARY_PROFILE:-}" ]; then
   xcrun notarytool submit "$PKG" --keychain-profile "$NOVA_NOTARY_PROFILE" --wait
   xcrun stapler staple "$PKG"
+elif [ -n "$IDENTITY" ]; then
+  echo "" >&2
+  echo "⚠️  警告：未设置环境变量 NOVA_NOTARY_PROFILE，已跳过 Apple 公证与票据装订！" >&2
+  echo "   该安装包仅做了签名，未公证，对外发布时用户会遇到 Gatekeeper 拦截。" >&2
+  echo "   请先导出 NOVA_NOTARY_PROFILE 后重跑，或手动执行 notarytool submit + stapler staple。" >&2
+  echo "" >&2
 fi
 # SHA256SUMS 和安装包一起传到 Release：nova-update 脚本按它校验下载。要在公证装订之后算。
 (cd "$OUT" && shasum -a 256 "$(basename "$PKG")" > SHA256SUMS)
