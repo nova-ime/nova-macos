@@ -24,7 +24,7 @@
 // is then used only by the reranker's Stage-1 reference sentence). On eval0 (1435 sentences) this takes sentences right typed through
 // from 81.25% to 83.48%, and key by key from 78.75% to 80.42%. The sentence's last block, when it is a
 // real lexicon word, still stays against an out-of-lexicon rewriting (the beam can stitch scatter such as
-// 鬼当 before 按钮 is typed) unless the model is nearly sure: its share is below `tail_release_conf`
+// 在说 for 再说 after 你, before 一遍 is typed) unless the model is nearly sure: its share is below `tail_release_conf`
 // (0.02) and the rewriting's share above `tail_release_alt` (0.85); 归档 after 把 (0.058 against 0.713)
 // stays. 的/地/得 keep the decision below, frozen blocks stay unless NOVA_REPICK_FROZEN. Blocks nova_sentences froze (s flag) and blocks the
 // user chose stay as they are, and so do blocks whose text the user picked before (w flag, nova_picked.lua:
@@ -5237,23 +5237,23 @@ class NovaLmFilter : public rime::Filter {
       u32string cur = top.substr(blk.a, blk.b - blk.a);
       u32string target = has_map ? map_winner.substr(blk.a, cur.size()) : blk.alt;
       // Guard unfinished sentence tails: when the trailing multi-char block is a real lexicon word
-      // (e.g. 归档 after 把, before 按钮 is typed), do not overwrite it with an out-of-lexicon scatter
-      // of characters (e.g. 鬼当) while right context has not yet been typed. Once right context arrives
-      // it is no longer the tail and repicks normally (e.g. 把鬼当人看).
+      // (e.g. 再说 after 你, before 一遍 is typed), do not overwrite it with an out-of-lexicon scatter
+      // of characters (e.g. 在说) while right context has not yet been typed. Once right context arrives
+      // it is no longer the tail and repicks normally (e.g. 你在说什么).
       const bool is_tail = (&blk == &blocks.back() && typo_lines.empty());
       const bool real_to_scatter = cur.size() >= 2 && !m.lexicon.empty() &&
                                    m.lexicon.count(cur) > 0 && m.lexicon.count(target) == 0;
-      // The guard exists for character-level beams, which can stitch out-of-lexicon scatters (鬼当) before the right
+      // The guard exists for character-level beams, which can stitch out-of-lexicon scatters (在说) before the right
       // context is typed. The bpe_v3 winner comes from a word-level search with lexicon jumps, so it is trusted at the
       // tail too: on nova-eval eval1 the guard only cost Large/Ultra 1-2% (句末「资料时」 kept as 「资料室」), and the
-      // 把+gvdh / gvdhrfkj / tlih cases give the same results with or without it.
+      // tail cases in scripts/bench/tail-cases.tsv (你+zluo / zluoufme, 这个方案+tlih) pass on Large (test-bpe-tail.sh).
       // On the character-level whole-sentence path the guard lets go when the model is nearly sure: the block's own
       // share is under tail_release_conf_ and the other writing's share is over tail_release_alt_ (归档 after 把 has
-      // 0.058 against 鬼当 0.713 and stays; 贱人 -> 见人 has a share near 1 for the other writing).
+      // 0.058 against 0.713 for the other writing and stays; 贱人 -> 见人 has a share near 1 for the other writing).
       const bool tail_released = has_seg_map && blk.conf < tail_release_conf_ && alt_mass > tail_release_alt_;
       const bool tail_real_word_guard = is_tail && real_to_scatter && !has_bpe_map && !tail_released;
       // Non-tail real lexicon words (e.g. 任意) may still be overwritten by out-of-lexicon scatter
-      // when right context overwhelmingly demands it (e.g. 把鬼当人看), or when full-sentence MAP has verified right context.
+      // when right context overwhelmingly demands it (e.g. 你在说什么), or when full-sentence MAP has verified right context.
       const bool mid_scatter_guard = !is_tail && real_to_scatter &&
                                      !(has_map || (blk.conf < 0.05f && alt_mass > 0.70));
       // Soft protection for user-picked words (w flag): out-of-lexicon custom names / plugin terms

@@ -69,16 +69,16 @@
 --   select       { text, missing }              在候选菜单里找这个词、走 ctx:select（librime 上屏；用户词库关掉了，
 --                它不再记词），之后的动作都不做；菜单里没有时做 missing
 --
--- 一个完整的例子（普通上屏「归档按钮」，用户在树里把第一块「鬼当」换成了「归档」，「鬼当」不是 gvdh 学到的词）：
+-- 一个完整的例子（普通上屏「归档按钮」，用户在树里把第一块「柜当」换成了「归档」，「柜当」不是 gvdh 学到的词）：
 --   event = { kind = "commit", text = "归档按钮", input = "gvdhannq", resized = {}, used = {},
 --             blocks = { { code = "gvdh", text = "归档", from = 0, to = 4, chosen = true, aux = false, typo = false,
---                          kept = false, replaced = "鬼当" },
+--                          kept = false, replaced = "柜当" },
 --                        { code = "annq", text = "按钮", from = 4, to = 8, chosen = false, aux = false, typo = false,
 --                          kept = false } } }
---   policy.decide(event, state) = {          -- 问过一次 state.learned("gvdh", "鬼当")
+--   policy.decide(event, state) = {          -- 问过一次 state.learned("gvdh", "柜当")
 --     { op = "guard", actions = { { op = "learn", code = "gvdh", text = "归档" } } } }
---   （没有要退回的、没有 [ ] 动过的边界，那两组是空的，不出现。「鬼当」是学到的词时
---    先是一组 { op = "reject", code = "gvdh", text = "鬼当" }，「归档」照样学。）
+--   （没有要退回的、没有 [ ] 动过的边界，那两组是空的，不出现。「柜当」是学到的词时
+--    先是一组 { op = "reject", code = "gvdh", text = "柜当" }，「归档」照样学。）
 local M = {}
 
 -- 全拼简拼的音节是「声母键 + 通配符」两个字符（nVhV），见 nova.schema.yaml 的 abbrev 规则和 nova_quanpin。

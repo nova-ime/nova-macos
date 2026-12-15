@@ -177,8 +177,8 @@ eq(policy.decide(commit("gVannq", "归按钮", { { 0, 2, "归" }, { 2, 6, "按�
 -- 7. 上屏文字和树对不上：什么都不做；对得上是指以树上的字结尾；没有段时也不做。
 do
     local resized, used = { { at = 4, prefix = "gvdhan" } }, { { at = 4, left = "gvdh", right = "annq" } }
-    eq(policy.decide(commit("gvdhannq", "鬼当按钮", { { 0, 4, "归档", "c", "鬼当" }, { 4, 8, "按钮" } }, resized, used),
-        state("gvdh 鬼当")), {}, "7 对不上（换词也不退回）")
+    eq(policy.decide(commit("gvdhannq", "柜当按钮", { { 0, 4, "归档", "c", "柜当" }, { 4, 8, "按钮" } }, resized, used),
+        state("gvdh 柜当")), {}, "7 对不上（换词也不退回）")
     eq(policy.decide(commit("gvdhannq", "前面归档按钮", { { 0, 4, "归档", "c" }, { 4, 8, "按钮" } }), state()),
         { guard(learn("gvdh", "归档")) }, "7b 以树上的字结尾")
     local event = commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c" }, { 4, 8, "按钮" } }, resized, used)
@@ -207,64 +207,64 @@ end
 -- 规则 4（阶段 4a）：用户选词时整块换掉了原来显示的字（replaced），换上的 2 字词也是选一次就记（不再要选满 2 次）。
 do
     local st, asked = state()
-    eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "鬼当" }, { 4, 8, "按钮" } }), st),
+    eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "柜当" }, { 4, 8, "按钮" } }), st),
         { guard(learn("gvdh", "归档")) }, "R4 句子中间 2 字换词：一次就记")
-    eq(asked, { "gvdh 鬼当" }, "R4 问一次被换掉的词（带编码）")
-    eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "鬼当" }, { 4, 8, "按钮", "c", "暗扭" } }), state()),
+    eq(asked, { "gvdh 柜当" }, "R4 问一次被换掉的词（带编码）")
+    eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "柜当" }, { 4, 8, "按钮", "c", "暗扭" } }), state()),
         { guard(learn("gvdh", "归档"), learn("annq", "按钮")) }, "R4 两块都换过：各记各的")
-    eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "鬼当" }, { 4, 8, "按钮", "c" } }), state()),
+    eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "柜当" }, { 4, 8, "按钮", "c" } }), state()),
         { guard(learn("gvdh", "归档"), learn("annq", "按钮")) }, "R4 一块换过、一块没换过")
     eq(policy.decide(commit("xmuiqiannq", "显示器按钮", { { 0, 6, "显示器", "c", "现实期" }, { 6, 10, "按钮" } }), state()),
         { guard(learn("xmuiqi", "显示器")) }, "R4 3 个音节一次就写")
-    eq(policy.decide(commit("gvAdhannq", "归档按钮", { { 0, 5, "归档", "ca", "鬼当" }, { 5, 9, "按钮" } }), state()),
+    eq(policy.decide(commit("gvAdhannq", "归档按钮", { { 0, 5, "归档", "ca", "柜当" }, { 5, 9, "按钮" } }), state()),
         { guard(learn("gvdh", "归档")) }, "R4 辅助码筛出来的块一次就写")
-    eq(policy.decide(commit("gvdhlq", "归档刘", { { 0, 4, "归档", "c", "鬼当" }, { 4, 6, "刘", "c" } }), state()),
+    eq(policy.decide(commit("gvdhlq", "归档刘", { { 0, 4, "归档", "c", "柜当" }, { 4, 6, "刘", "c" } }), state()),
         { guard(learn("gvdhlq", "归档刘")) }, "R4 规则 3 拼出来的词一次就写")
     eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "归档" }, { 4, 8, "按钮" } }), state()),
         { guard(learn("gvdh", "归档")) }, "R4 原字和现在一样：不算换")
-    eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "", "鬼当" }, { 4, 8, "按钮" } }), state("gvdh 鬼当")), {},
+    eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "", "柜当" }, { 4, 8, "按钮" } }), state("gvdh 柜当")), {},
         "R4 块没选过：不学、不退回")
     -- 同一次上屏里同一个词只记一次。
     eq(policy.decide(commit("gvdhannqgvdh", "归档按钮归档",
-        { { 0, 4, "归档", "c", "鬼当" }, { 4, 8, "按钮" }, { 8, 12, "归档", "c", "鬼当" } }), state()),
+        { { 0, 4, "归档", "c", "柜当" }, { 4, 8, "按钮" }, { 8, 12, "归档", "c", "柜当" } }), state()),
         { guard(learn("gvdh", "归档")) }, "R4 同一个换词只记一次")
 end
 
 -- 规则 5：上屏时退回。换掉的原字是这段编码学到的词（nova_learned 里有）、又不是常用词：标成被退回；
 -- 换上的新词照常学（阶段 4a 收尾：以前是这次不学，要再选一次）。
 do
-    local st, asked = state("gvdh 鬼当")
-    eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "鬼当" }, { 4, 8, "按钮", "c" } }), st),
-        { guard(reject("gvdh", "鬼当")), guard(learn("gvdh", "归档"), learn("annq", "按钮")) },
+    local st, asked = state("gvdh 柜当")
+    eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "柜当" }, { 4, 8, "按钮", "c" } }), st),
+        { guard(reject("gvdh", "柜当")), guard(learn("gvdh", "归档"), learn("annq", "按钮")) },
         "R5 退回原字、新词照学，别的块照学")
-    eq(asked, { "gvdh 鬼当" }, "R5 只问是不是学到的词，一次")
-    eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "鬼当" }, { 4, 8, "按钮" } },
-        { { at = 4, prefix = "gvdhan" } }), state("gvdh 鬼当")),
-        { guard(reject("gvdh", "鬼当")), guard(put("gvdh", "归档", "annq", "按钮")), guard(learn("gvdh", "归档")) },
+    eq(asked, { "gvdh 柜当" }, "R5 只问是不是学到的词，一次")
+    eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "柜当" }, { 4, 8, "按钮" } },
+        { { at = 4, prefix = "gvdhan" } }), state("gvdh 柜当")),
+        { guard(reject("gvdh", "柜当")), guard(put("gvdh", "归档", "annq", "按钮")), guard(learn("gvdh", "归档")) },
         "R5 退回先做，再学边界、学词")
-    eq(policy.decide(commit("gvdhlq", "归档刘", { { 0, 4, "归档", "c", "鬼当" }, { 4, 6, "刘", "c" } }), state("gvdh 鬼当")),
-        { guard(reject("gvdh", "鬼当")), guard(learn("gvdhlq", "归档刘")) }, "R5 退回了的块在拼的词里：整串照学")
+    eq(policy.decide(commit("gvdhlq", "归档刘", { { 0, 4, "归档", "c", "柜当" }, { 4, 6, "刘", "c" } }), state("gvdh 柜当")),
+        { guard(reject("gvdh", "柜当")), guard(learn("gvdhlq", "归档刘")) }, "R5 退回了的块在拼的词里：整串照学")
     -- 原字是常用词也照样退回（1.0.6 起学到的词按偏好分排，常用词不再锁第 1 位，退回标记有意义）。
     st, asked = state("like 立刻")
     eq(policy.decide(commit("like", "李克", { { 0, 4, "李克", "c", "立刻" } }), st),
         { guard(reject("like", "立刻")), guard(learn("like", "李克")) }, "R5 原字是常用词：照样退回，新词照学")
     eq(asked, { "like 立刻" }, "R5 原字是常用词：只问学到的词")
-    st, asked = state("!鬼当")
-    eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "鬼当" }, { 4, 8, "按钮" } }), st),
+    st, asked = state("!柜当")
+    eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "柜当" }, { 4, 8, "按钮" } }), st),
         { guard(learn("gvdh", "归档")) }, "R5 原字不是学到的词：不退回")
-    eq(asked, { "gvdh 鬼当" }, "R5 原字不是学到的词：只问一次")
+    eq(asked, { "gvdh 柜当" }, "R5 原字不是学到的词：只问一次")
     -- 简拼没有编码，学到的词里不会有它：不问、不退回（阶段 3 是只删 picked）。
-    st, asked = state("gvdh 鬼当")
-    eq(policy.decide(commit("gVdhannq", "归档按钮", { { 0, 4, "归档", "c", "鬼当" }, { 4, 8, "按钮" } }), st), {},
+    st, asked = state("gvdh 柜当")
+    eq(policy.decide(commit("gVdhannq", "归档按钮", { { 0, 4, "归档", "c", "柜当" }, { 4, 8, "按钮" } }), st), {},
         "R5 简拼：不退回")
     eq(asked, {}, "R5 简拼：不问")
-    st, asked = state("gvdh 鬼当")
+    st, asked = state("gvdh 柜当")
     eq(policy.decide(commit("gvdhannqgvdh", "归档按钮归档",
-        { { 0, 4, "归档", "c", "鬼当" }, { 4, 8, "按钮" }, { 8, 12, "归档", "c", "鬼当" } }), st),
-        { guard(reject("gvdh", "鬼当")), guard(learn("gvdh", "归档")) }, "R5 同一个原字只退回一次、新词只记一次")
-    eq(asked, { "gvdh 鬼当" }, "R5 同一个原字只问一次")
+        { { 0, 4, "归档", "c", "柜当" }, { 4, 8, "按钮" }, { 8, 12, "归档", "c", "柜当" } }), st),
+        { guard(reject("gvdh", "柜当")), guard(learn("gvdh", "归档")) }, "R5 同一个原字只退回一次、新词只记一次")
+    eq(asked, { "gvdh 柜当" }, "R5 同一个原字只问一次")
     -- 反例：原字是别的编码下学到的词，不算这段的：照常学新词。
-    eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "鬼当" }, { 4, 8, "按钮" } }), state("gvdx 鬼当")),
+    eq(policy.decide(commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "柜当" }, { 4, 8, "按钮" } }), state("gvdx 柜当")),
         { guard(learn("gvdh", "归档")) }, "R5 反例：别的编码下的原字不退回")
     -- 反例：原字读不出来（""）：不问、不退回。
     st, asked = state("gvdh ")
@@ -311,8 +311,8 @@ do
     eq(policy.decide(alternative("gvdhannq", "归档按钮", nil, { { 0, 4, "归档", "c" }, { 4, 8, "按钮" } }, nil, nil, false), state()),
         { select("归档按钮", { guard(learn("gvdh", "归档")) }) }, "1d 空格上屏：菜单里找不到时只学选过的块")
     st, asked = state("gvdh 归档")
-    eq(policy.decide(alternative("gvdh", "鬼当", "归档", { { 0, 4, "归档" } }, nil, nil, false), st),
-        { select("鬼当", {}) }, "1b 空格上屏：不退回、不学")
+    eq(policy.decide(alternative("gvdh", "柜当", "归档", { { 0, 4, "归档" } }, nil, nil, false), st),
+        { select("柜当", {}) }, "1b 空格上屏：不退回、不学")
     eq(asked, {}, "1b 空格上屏：不问")
 
     -- 用户选的、没有被换掉的词：一次就记，走 ctx:select。
@@ -362,8 +362,8 @@ do
     eq(policy.decide(alternative("li", "立", "李", { { 0, 2, "李" } }), state()), { select("立", {}) }, "9 单字不记")
     eq(policy.decide(alternative("gvdhannqfhzlgv", "归档按钮放在归", nil, { { 0, 14, "归档按钮放在归" } }), state()),
         { select("归档按钮放在归", {}) }, "9 超过 6 个音节不记")
-    st, asked = state("gvdh 鬼当")
-    eq(policy.decide(alternative("gVdh", "归档", "鬼当", { { 0, 4, "鬼当" } }), st),
+    st, asked = state("gvdh 柜当")
+    eq(policy.decide(alternative("gVdh", "归档", "柜当", { { 0, 4, "柜当" } }), st),
         { select("归档", {}) }, "9 简拼：不退回、不记")
     eq(asked, {}, "9 简拼：不问")
 
@@ -386,11 +386,11 @@ do
         return { kind = "replace", old = { code = code, text = old, from = from, to = to },
                  new = { text = new, from = nfrom, to = nto } }
     end
-    local st, asked = state("gvdh 鬼当")
-    eq(policy.decide(replace("gvdh", "鬼当", 0, 4, "归档", 0, 4), st), {}, "10a 选词当下不退回")
+    local st, asked = state("gvdh 柜当")
+    eq(policy.decide(replace("gvdh", "柜当", 0, 4, "归档", 0, 4), st), {}, "10a 选词当下不退回")
     eq(asked, {}, "10a 不问 learned")
-    eq(policy.decide(replace("gvdh", "鬼当", 0, 4, "档", 2, 4), state("gvdh 鬼当")), {}, "10c 只换一个字")
-    eq(policy.decide(replace("gvdhannq", "鬼当按钮", 0, 8, "归档按钮", 0, 8), state("gvdhannq 鬼当按钮")), {}, "10 4 个音节")
+    eq(policy.decide(replace("gvdh", "柜当", 0, 4, "档", 2, 4), state("gvdh 柜当")), {}, "10c 只换一个字")
+    eq(policy.decide(replace("gvdhannq", "柜当按钮", 0, 8, "归档按钮", 0, 8), state("gvdhannq 柜当按钮")), {}, "10 4 个音节")
 end
 
 -- 12. 删词：盖住这块的词（最长 6 个音节）里 2 个音节起的从 nova_learned 删（阶段 4a，以前是 forget 用户词库、
@@ -452,8 +452,8 @@ do
         end
     end
     local samples = {
-        { commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "鬼当" }, { 4, 8, "按钮", "c" } }), "gvdh 鬼当" },
-        { commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "鬼当" }, { 4, 8, "按钮", "c" } }) },
+        { commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "柜当" }, { 4, 8, "按钮", "c" } }), "gvdh 柜当" },
+        { commit("gvdhannq", "归档按钮", { { 0, 4, "归档", "c", "柜当" }, { 4, 8, "按钮", "c" } }) },
         { alternative("ubdk", "首道", "收到", { { 0, 4, "收到" } }) },
         { alternative("ubdk", "收到", "首道", { { 0, 4, "首道" } }), "ubdk 首道" },
         { { kind = "delete", syllables = { { pair = "gv", char = "归" }, { pair = "dh", char = "档" } }, first = 1, last = 2 } },
@@ -475,7 +475,7 @@ do
         function ctx:set_property(k, v) self.props[k] = v end
         return ctx
     end
-    local tree = "1a0\t0\t5\tgvAdh\t归档" .. SEP .. "\t鬼当" .. SEP .. SEP .. "5\n0ta0\t5\t9\tannq\t按钮\n0a0\t9\t11\tgV\t归"
+    local tree = "1a0\t0\t5\tgvAdh\t归档" .. SEP .. "\t柜当" .. SEP .. SEP .. "5\n0ta0\t5\t9\tannq\t按钮\n0a0\t9\t11\tgV\t归"
     local ctx = ctx_of("gvAdhannqgV", { nova_tree = tree, nova_resized = "5:gvAdhan\n", nova_bounds_used = "5:gvdh:annq\nbad\n" })
     eq(tree_keys.events.commit(ctx, "归档按钮归"), {
         kind = "commit", text = "归档按钮归", input = "gvAdhannqgV",
@@ -493,7 +493,7 @@ do
     local marks = ctx_of("vfjytjzogvdh", {
         nova_tree = "1a0\t0\t2\tvf\t震\n1a0\t2\t4\tjy\t惊\n1a0\t4\t8\ttjzo\t瘫坐\n1a0\t8\t12\tgvdh\t归档",
         nova_shrunk = "0:4:vfjy:震经\n",
-        nova_replaced = "4:8:tjzo:探做\t瘫坐\n8:12:gvdh:鬼当\t贵党\n" })
+        nova_replaced = "4:8:tjzo:探做\t瘫坐\n8:12:gvdh:柜当\t贵党\n" })
     local blocks = tree_keys.events.commit(marks, "震惊瘫坐归档").blocks
     eq({ blocks[1].kept, blocks[2].kept, blocks[3].kept, blocks[4].kept }, { true, false, false, false },
         "events.commit kept：字一样才算")
@@ -509,8 +509,8 @@ do
         { "alternative", "ubdk", "收到", "首道", 1, true }, "events.alternative")
     event = tree_keys.events.alternative(ctx_of("ubdk", { nova_tree = "0oa0\t0\t4\tubdk\t收到" }), { _start = 0, _end = 4 }, "收到")
     eq({ event.replaced, event.chosen }, { nil, false }, "events.alternative 空格上屏")
-    eq(tree_keys.events.replace("gvdhannq", { from = 0, to = 4, text = "鬼当" }, 0, { text = "归档", to = 4 }),
-        { kind = "replace", old = { code = "gvdh", text = "鬼当", from = 0, to = 4 }, new = { text = "归档", from = 0, to = 4 } },
+    eq(tree_keys.events.replace("gvdhannq", { from = 0, to = 4, text = "柜当" }, 0, { text = "归档", to = 4 }),
+        { kind = "replace", old = { code = "gvdh", text = "柜当", from = 0, to = 4 }, new = { text = "归档", from = 0, to = 4 } },
         "events.replace")
     blocks = { { from = 0, to = 4, text = "归档" }, { from = 4, to = 8, text = "按钮" } }
     eq(tree_keys.events.delete("gvdhannq", blocks, blocks[2]),

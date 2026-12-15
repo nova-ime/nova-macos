@@ -34,7 +34,7 @@ rime_api = {
     get_shared_data_dir = function() return root end,
 }
 -- 被换掉的原字是不是常用词（nova_learn 的 state.common，用 nova_sentences 的 is_common）要查词表：共享目录里放真的
--- nova_lexicon.txt（立刻 5871 次、收到 1823 次是常用词；首道 30 次不是，鬼当、李克不在里面）。
+-- nova_lexicon.txt（立刻 5871 次、收到 1823 次是常用词；首道 30 次不是，柜当、李克不在里面）。
 assert(os.execute("cp nova-schema/nova_lexicon.txt '" .. root .. "/'"))
 
 local clock = 1000000
@@ -304,7 +304,7 @@ local function run()
     do
         fresh()
         local ctx, env = start("gvdhannq", {
-            tree = tree(block("0oa0", 0, 4, "gvdh", "归档", { { "鬼当", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
+            tree = tree(block("0oa0", 0, 4, "gvdh", "归档", { { "柜当", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
             cands = { { "归档按钮", 0, 8 } } })
         eq(press(env, SPACE), 2, "1 空格交给 librime")
         librime_commit(ctx, "归档按钮")
@@ -366,21 +366,21 @@ local function run()
         files(nil, row("gvdh", "归档"), "1e")
     end
 
-    -- 2a. 在树里把「鬼当」整块换成 2 字词「归档」再上屏：选词当下不学，只记下这个范围原来显示的字（nova_replaced）；
+    -- 2a. 在树里把「柜当」整块换成 2 字词「归档」再上屏：选词当下不学，只记下这个范围原来显示的字（nova_replaced）；
     -- 上屏时问一次原字是不是 gvdh 学到的词（不是），换上的「归档」一次就记进 nova_learned（阶段 4a 去掉了
     -- 「2 字换词要选满 2 次」，规则 4）。不记 nova_bounds（规则 1）。过一会儿再选一次：时间刷新，还是一行。
     do
         fresh()
         local opts = {
-            tree = tree(block("0fa0", 0, 4, "gvdh", "鬼当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
-            cands = { { "鬼当按钮", 0, 8 } }, cursor = 4 }
+            tree = tree(block("0fa0", 0, 4, "gvdh", "柜当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
+            cands = { { "柜当按钮", 0, 8 } }, cursor = 4 }
         local ctx, env = start("gvdhannq", opts)
         eq(digit(env, 1), 1, "2a 选词")
         expect({}, "2a 选词当下不学")
         check(ctx:get_property("nova_pins"):find("0:4:gvdh:h:归档\n", 1, true), "2a 选的词固定下来")
         eq(ctx:get_property("nova_cursor"), "5", "2a 选整块后焦点挪到下一块")
         eq(ctx:get_property("nova_focus_next"), "4:gvdhannq", "2a 记下下一块的起点")
-        eq(ctx:get_property("nova_replaced"), "0:4:gvdh:鬼当\t归档\n", "2a 记下原来显示的字")
+        eq(ctx:get_property("nova_replaced"), "0:4:gvdh:柜当\t归档\n", "2a 记下原来显示的字")
         -- nova_sentences 按固定段重新画树：选过的块标 1。
         ctx.properties.nova_tree = tree(block("1a0", 0, 4, "gvdh", "归档"), block("0a0", 4, 8, "annq", "按钮"))
         librime_commit(ctx, "归档按钮")
@@ -580,7 +580,7 @@ local function run()
         local ctx = start("gvdhannq", {
             tree = tree(block("1a0", 0, 4, "gvdh", "归档"), block("0a0", 4, 8, "annq", "按钮")),
             props = { nova_resized = "4:gvdhan\n", nova_bounds_used = "4:gvdh:annq\n" } })
-        librime_commit(ctx, "鬼当按钮")
+        librime_commit(ctx, "柜当按钮")
         expect({}, "7 上屏文字和树对不上")
         files(nil, nil, "7")
     end
@@ -899,20 +899,20 @@ local function run()
     -- 标成被退回，新词照学（规则 5；阶段 4a 收尾以前是新词这次不学）。
     do
         fresh()
-        write(L, row("gvdh", "鬼当", 5))
+        write(L, row("gvdh", "柜当", 5))
         local ctx, env = start("gvdhannq", {
-            tree = tree(block("0fa0", 0, 4, "gvdh", "鬼当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
-            cands = { { "鬼当按钮", 0, 8 } }, cursor = 4 })
+            tree = tree(block("0fa0", 0, 4, "gvdh", "柜当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
+            cands = { { "柜当按钮", 0, 8 } }, cursor = 4 })
         eq(digit(env, 1), 1, "10a 选词")
         expect({}, "10a 选词当下不退回")
-        files(nil, row("gvdh", "鬼当", 5), "10a 选词当下")
+        files(nil, row("gvdh", "柜当", 5), "10a 选词当下")
         check(ctx:get_property("nova_pins"):find("0:4:gvdh:h:归档\n", 1, true), "10a 照常固定新选的词")
         eq(ctx.input, "gvdhannq", "10a 没有上屏")
         ctx.properties.nova_tree = tree(block("1a0", 0, 4, "gvdh", "归档"), block("0a0", 4, 8, "annq", "按钮"))
         librime_commit(ctx, "归档按钮")
-        expect({ "learned.reject gvdh 鬼当", learnt("gvdh", "归档") }, "10a 上屏时退回、新词照学")
-        files(nil, row("gvdh", "鬼当", 5, true) .. row("gvdh", "归档"), "10a 上屏后")
-        eq(ctx:get_property("nova_lm_forget"), "鬼当\n", "10a 告诉 nova_lm 忘掉被退回的词")
+        expect({ "learned.reject gvdh 柜当", learnt("gvdh", "归档") }, "10a 上屏时退回、新词照学")
+        files(nil, row("gvdh", "柜当", 5, true) .. row("gvdh", "归档"), "10a 上屏后")
+        eq(ctx:get_property("nova_lm_forget"), "柜当\n", "10a 告诉 nova_lm 忘掉被退回的词")
     end
 
     -- 10a2. 同 10a，被换掉的是常用词（学到过的「立刻」换成「李克」）：1.0.6 起照样退回，新词照学。
@@ -933,51 +933,51 @@ local function run()
     -- 10b. 选词以后按 Esc 取消：什么都不发生（规则 5）。
     do
         fresh()
-        write(L, row("gvdh", "鬼当", 5))
+        write(L, row("gvdh", "柜当", 5))
         local ctx, env = start("gvdhannq", {
-            tree = tree(block("0fa0", 0, 4, "gvdh", "鬼当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
-            cands = { { "鬼当按钮", 0, 8 } }, cursor = 4 })
+            tree = tree(block("0fa0", 0, 4, "gvdh", "柜当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
+            cands = { { "柜当按钮", 0, 8 } }, cursor = 4 })
         digit(env, 1)
         ctx:clear()
         expect({ "ctx:clear" }, "10b Esc 取消")
-        files(nil, row("gvdh", "鬼当", 5), "10b")
+        files(nil, row("gvdh", "柜当", 5), "10b")
         eq(ctx:get_property("nova_replaced"), "", "10b 取消后清掉 nova_replaced")
     end
 
     -- 10c. 只换块里一个字（备选从块中间开始）：不退回，旧词是学到的词也一样。
     do
         fresh()
-        write(L, row("gvdh", "鬼当", 5))
+        write(L, row("gvdh", "柜当", 5))
         local _, env = start("gvdhannq", {
-            tree = tree(block("0fa0", 0, 4, "gvdh", "鬼当", { { "档", 4, 2 } }), block("0a0", 4, 8, "annq", "按钮")),
-            cands = { { "鬼当按钮", 0, 8 } }, cursor = 4 })
+            tree = tree(block("0fa0", 0, 4, "gvdh", "柜当", { { "档", 4, 2 } }), block("0a0", 4, 8, "annq", "按钮")),
+            cands = { { "柜当按钮", 0, 8 } }, cursor = 4 })
         digit(env, 1)
         expect({}, "10c 只换一个字不退回")
-        files(nil, row("gvdh", "鬼当", 5), "10c")
+        files(nil, row("gvdh", "柜当", 5), "10c")
     end
 
     -- 10d. 旧词已经是被退回的：不算「刚退回」，不再退回（文件里它那一行不动：位置、时间、标记都不变），
     -- 新词照常学（只有没被退回的学到的词被换掉时，新词才这次不学）。
     do
         fresh()
-        write(L, row("gvdh", "鬼当", 5, true))
+        write(L, row("gvdh", "柜当", 5, true))
         local ctx, env = start("gvdhannq", {
-            tree = tree(block("0fa0", 0, 4, "gvdh", "鬼当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
-            cands = { { "鬼当按钮", 0, 8 } }, cursor = 4 })
+            tree = tree(block("0fa0", 0, 4, "gvdh", "柜当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
+            cands = { { "柜当按钮", 0, 8 } }, cursor = 4 })
         digit(env, 1)
         ctx.properties.nova_tree = tree(block("1a0", 0, 4, "gvdh", "归档"), block("0a0", 4, 8, "annq", "按钮"))
         librime_commit(ctx, "归档按钮")
         expect({ learnt("gvdh", "归档") }, "10d 已经被退回：不再退回，新词照学")
-        files(nil, row("gvdh", "鬼当", 5, true) .. row("gvdh", "归档"), "10d")
+        files(nil, row("gvdh", "柜当", 5, true) .. row("gvdh", "归档"), "10d")
     end
 
     -- 10e. 换词以后又用 [ 改了这个范围：换词记录作废，上屏时不退回（规则 5）；[ 留下的「归」不学（规则 2），只学边界。
     do
         fresh()
-        write(L, row("gvdh", "鬼当", 5))
+        write(L, row("gvdh", "柜当", 5))
         local ctx, env = start("gvdhannq", {
-            tree = tree(block("0fa0", 0, 4, "gvdh", "鬼当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
-            cands = { { "鬼当按钮", 0, 8 } }, cursor = 4 })
+            tree = tree(block("0fa0", 0, 4, "gvdh", "柜当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
+            cands = { { "柜当按钮", 0, 8 } }, cursor = 4 })
         digit(env, 1)
         ctx.properties.nova_tree = tree(block("1fa0", 0, 4, "gvdh", "归档"), block("0a0", 4, 8, "annq", "按钮"))
         ctx.properties.nova_cursor = "4"
@@ -987,29 +987,29 @@ local function run()
         ctx.properties.nova_tree = tree(block("1a0", 0, 2, "gv", "归"), block("0a0", 2, 8, "dhannq", "档按钮"))
         librime_commit(ctx, "归档按钮")
         expect({ "bounds.put gv 归 dhannq 档按钮" }, "10e 不退回、只学边界")
-        files("gv\t归\tdhannq\t档按钮\n", row("gvdh", "鬼当", 5), "10e")
+        files("gv\t归\tdhannq\t档按钮\n", row("gvdh", "柜当", 5), "10e")
     end
 
     -- 10f. 同一范围连着换：记最早的原字；换回原字就等于没换，记录去掉（之后照普通选过的词一次就记）。
     do
         fresh()
         local ctx, env = start("gvdhannq", {
-            tree = tree(block("0fa0", 0, 4, "gvdh", "鬼当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
-            cands = { { "鬼当按钮", 0, 8 } }, cursor = 4 })
+            tree = tree(block("0fa0", 0, 4, "gvdh", "柜当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
+            cands = { { "柜当按钮", 0, 8 } }, cursor = 4 })
         digit(env, 1)
-        eq(ctx:get_property("nova_replaced"), "0:4:gvdh:鬼当\t归档\n", "10f 第一次换")
+        eq(ctx:get_property("nova_replaced"), "0:4:gvdh:柜当\t归档\n", "10f 第一次换")
         ctx.properties.nova_tree = tree(block("1fa0", 0, 4, "gvdh", "归档", { { "贵党", 4 } }), block("0a0", 4, 8, "annq", "按钮"))
         ctx.properties.nova_cursor = "4"
         digit(env, 1)
-        eq(ctx:get_property("nova_replaced"), "0:4:gvdh:鬼当\t贵党\n", "10f 再换：原字还是最早的")
-        ctx.properties.nova_tree = tree(block("1fa0", 0, 4, "gvdh", "贵党", { { "鬼当", 4 } }), block("0a0", 4, 8, "annq", "按钮"))
+        eq(ctx:get_property("nova_replaced"), "0:4:gvdh:柜当\t贵党\n", "10f 再换：原字还是最早的")
+        ctx.properties.nova_tree = tree(block("1fa0", 0, 4, "gvdh", "贵党", { { "柜当", 4 } }), block("0a0", 4, 8, "annq", "按钮"))
         ctx.properties.nova_cursor = "4"
         digit(env, 1)
         eq(ctx:get_property("nova_replaced"), "", "10f 换回原字：记录去掉")
         expect({}, "10f 选词当下都不学")
-        ctx.properties.nova_tree = tree(block("1a0", 0, 4, "gvdh", "鬼当"), block("0a0", 4, 8, "annq", "按钮"))
-        librime_commit(ctx, "鬼当按钮")
-        expect({ learnt("gvdh", "鬼当") }, "10f 换回原字后上屏：照普通选过的词记")
+        ctx.properties.nova_tree = tree(block("1a0", 0, 4, "gvdh", "柜当"), block("0a0", 4, 8, "annq", "按钮"))
+        librime_commit(ctx, "柜当按钮")
+        expect({ learnt("gvdh", "柜当") }, "10f 换回原字后上屏：照普通选过的词记")
     end
 
     -- 10g. ↓/↑ 换词同样记原字：问一次原字是不是学到的词（不是），2 字词上屏一次就记（规则 4，阶段 4a）。
@@ -1031,16 +1031,16 @@ local function run()
     do
         fresh()
         local ctx, env = start("gvdhannq", {
-            tree = tree(block("0fa0", 0, 4, "gvdh", "鬼当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
-            cands = { { "鬼当按钮", 0, 8 } }, cursor = 4 })
+            tree = tree(block("0fa0", 0, 4, "gvdh", "柜当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
+            cands = { { "柜当按钮", 0, 8 } }, cursor = 4 })
         digit(env, 1)
         ctx.properties.nova_tree = tree(block("1fa0", 0, 4, "gvdh", "归档"), block("0a0", 4, 8, "annq", "按钮"))
         ctx.properties.nova_cursor = "4"
         ctx.properties.nova_focus_alts = "0:4:贵党\n"
         press(env, DOWN)
-        eq(ctx:get_property("nova_replaced"), "0:4:gvdh:鬼当\t贵党\n", "10h ↓：原字还是选词前的")
+        eq(ctx:get_property("nova_replaced"), "0:4:gvdh:柜当\t贵党\n", "10h ↓：原字还是选词前的")
         press(env, UP)
-        eq(ctx:get_property("nova_replaced"), "0:4:gvdh:鬼当\t归档\n", "10h ↑ 换回：回到换词前的记录")
+        eq(ctx:get_property("nova_replaced"), "0:4:gvdh:柜当\t归档\n", "10h ↑ 换回：回到换词前的记录")
         expect({}, "10h 都不学")
     end
 
@@ -1048,16 +1048,16 @@ local function run()
     do
         fresh()
         local ctx, env = start("gvdhannq", {
-            tree = tree(block("0fa0", 0, 4, "gvdh", "鬼当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
-            cands = { { "鬼当按钮", 0, 8 } }, cursor = 4 })
+            tree = tree(block("0fa0", 0, 4, "gvdh", "柜当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
+            cands = { { "柜当按钮", 0, 8 } }, cursor = 4 })
         digit(env, 1)
         ctx.properties.nova_cursor = "6"
         press(env, string.byte("x"))
         eq(ctx.input, "gvdhanxnq", "10i 在后面插入字母")
-        eq(ctx:get_property("nova_replaced"), "0:4:gvdh:鬼当\t归档\n", "10i 改别处：记录还在")
+        eq(ctx:get_property("nova_replaced"), "0:4:gvdh:柜当\t归档\n", "10i 改别处：记录还在")
         ctx.properties.nova_cursor = "0"
         press(env, string.byte("x"))
-        eq(ctx:get_property("nova_replaced"), "1:5:gvdh:鬼当\t归档\n", "10i 在前面插入：记录跟着平移")
+        eq(ctx:get_property("nova_replaced"), "1:5:gvdh:柜当\t归档\n", "10i 在前面插入：记录跟着平移")
         ctx.properties.nova_cursor = "3"
         press(env, string.byte("x"))
         eq(ctx:get_property("nova_replaced"), "", "10i 改这个范围里的字母：记录作废")
@@ -1067,8 +1067,8 @@ local function run()
     do
         fresh()
         local ctx, env = start("gvdhannq", {
-            tree = tree(block("0fa0", 0, 4, "gvdh", "鬼当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
-            cands = { { "鬼当按钮", 0, 8 } }, cursor = 4 })
+            tree = tree(block("0fa0", 0, 4, "gvdh", "柜当", { { "归档", 4 } }), block("0a0", 4, 8, "annq", "按钮")),
+            cands = { { "柜当按钮", 0, 8 } }, cursor = 4 })
         digit(env, 1)
         ctx.properties.nova_tree = tree(block("1fa0", 0, 4, "gvdh", "归档"), block("0a0", 4, 8, "annq", "按钮"))
         ctx.properties.nova_cursor = "4"
@@ -1083,10 +1083,10 @@ local function run()
     do
         fresh()
         local ctx, env = start("gvAdhannq", {
-            tree = tree(block("0fxa0", 0, 5, "gvAdh", "鬼当", { { "归档", 5 } }), block("0a0", 5, 9, "annq", "按钮")),
-            cands = { { "鬼当按钮", 0, 9 } }, cursor = 5 })
+            tree = tree(block("0fxa0", 0, 5, "gvAdh", "柜当", { { "归档", 5 } }), block("0a0", 5, 9, "annq", "按钮")),
+            cands = { { "柜当按钮", 0, 9 } }, cursor = 5 })
         digit(env, 1)
-        eq(ctx:get_property("nova_replaced"), "0:5:gvAdh:鬼当\t归档\n", "10k 辅助码块的换词记录")
+        eq(ctx:get_property("nova_replaced"), "0:5:gvAdh:柜当\t归档\n", "10k 辅助码块的换词记录")
         ctx.properties.nova_tree = tree(block("1a0", 0, 5, "gvAdh", "归档"), block("0a0", 5, 9, "annq", "按钮"))
         librime_commit(ctx, "归档按钮")
         expect({ learnt("gvdh", "归档") }, "10k 辅助码块一次就记")
@@ -1253,7 +1253,7 @@ local function run()
         local ctx, env = start("gvdhannq", {
             tree = tree(block("0fa0", 0, 4, "gvdh", "归档"), block("0a0", 4, 8, "annq", "按钮")),
             cands = { { "归档按钮", 0, 8 } }, cursor = 4,
-            props = { nova_replaced = "0:4:gvdh:鬼当\t归档\n4:8:annq:暗扭\t按钮\n" } })
+            props = { nova_replaced = "0:4:gvdh:柜当\t归档\n4:8:annq:暗扭\t按钮\n" } })
         eq(press(env, DELETE, { shift = true }), 1, "12a Shift+Delete")
         expect({ "learned.remove gvdh 归档", "bounds.drop_block gvdh 归档", "pairs.remove gvdh 归档",
                  "learned.remove gvdhan 归档按", "bounds.drop_block gvdhan 归档按",
@@ -1344,14 +1344,14 @@ local function run()
     -- 别的留着；重新解码（规则 6）。
     do
         fresh()
-        write(B, "gvdh\t归档\tannq\t按钮\nlq\t刘\tannq\t按钮\nannq\t按钮\tgvdh\t归档\ngvdh\t鬼当\tbkdk\t报道\n")
-        write(R, "gvdh\t归档\nubdk\t收到\ngvdh\t鬼当\n")
+        write(B, "gvdh\t归档\tannq\t按钮\nlq\t刘\tannq\t按钮\nannq\t按钮\tgvdh\t归档\ngvdh\t柜当\tbkdk\t报道\n")
+        write(R, "gvdh\t归档\nubdk\t收到\ngvdh\t柜当\n")
         local ctx, env = start("gvdhannq", {
             tree = tree(block("0fa0", 0, 4, "gvdh", "归档"), block("0a0", 4, 8, "annq", "按钮")),
             cands = { { "归档按钮", 0, 8 } }, cursor = 4 })
         press(env, DELETE, { shift = true })
-        eq(read(B), "lq\t刘\tannq\t按钮\ngvdh\t鬼当\tbkdk\t报道\n", "12f nova_bounds 删掉左块或右块是归档的")
-        eq(read(R), "ubdk\t收到\ngvdh\t鬼当\n", "12f nova_pairs 删掉归档")
+        eq(read(B), "lq\t刘\tannq\t按钮\ngvdh\t柜当\tbkdk\t报道\n", "12f nova_bounds 删掉左块或右块是归档的")
+        eq(read(R), "ubdk\t收到\ngvdh\t柜当\n", "12f nova_pairs 删掉归档")
         eq(ctx:get_property("nova_redecode"), "0:4:gvdhannq", "12f 重新解码")
         eq(ctx:get_property("nova_flush"), "1", "12f 设 nova_flush")
     end
@@ -1384,7 +1384,7 @@ local function run()
         fresh()
         local ctx = start("gvdhannqgvdh", {
             tree = tree(block("1a0", 0, 4, "gvdh", "归档"), block("0a0", 4, 8, "annq", "按钮"), block("1a0", 8, 12, "gvdh", "归档")),
-            props = { nova_replaced = "0:4:gvdh:鬼当\t归档\n8:12:gvdh:鬼当\t归档\n" } })
+            props = { nova_replaced = "0:4:gvdh:柜当\t归档\n8:12:gvdh:柜当\t归档\n" } })
         librime_commit(ctx, "归档按钮归档")
         expect({ learnt("gvdh", "归档") }, "13b 同一个换词只记一次")
         files(nil, row("gvdh", "归档"), "13b")
@@ -1501,20 +1501,20 @@ local function run()
     -- 不碰已经上屏的文字。账在 nova_pairs 的按键处理里开（它是第一个处理器），上屏通知里记一笔（见 nova_undo）。
     do
         fresh()
-        local learned0 = row("gvdh", "鬼当", 5) .. row("xyyu", "星语", 6, true)
+        local learned0 = row("gvdh", "柜当", 5) .. row("xyyu", "星语", 6, true)
         local bounds0 = "lq\t刘\tannq\t按钮\n"
         write(L, learned0)
         write(B, bounds0)
         local ctx, env = start("gvdhannq", {
             pairs = true,
             tree = tree(block("1a0", 0, 4, "gvdh", "归档"), block("1a0", 4, 8, "annq", "按钮")),
-            props = { nova_replaced = "0:4:gvdh:鬼当\t归档\n", nova_resized = "4:gvdhan\n" } })
+            props = { nova_replaced = "0:4:gvdh:柜当\t归档\n", nova_resized = "4:gvdhan\n" } })
         eq(press_all(env, SPACE), 2, "U1 空格交给 librime")
         librime_commit(ctx, "归档按钮")
-        expect({ "learned.reject gvdh 鬼当", "bounds.put gvdh 归档 annq 按钮", learnt("gvdh", "归档"), learnt("annq", "按钮") },
+        expect({ "learned.reject gvdh 柜当", "bounds.put gvdh 归档 annq 按钮", learnt("gvdh", "归档"), learnt("annq", "按钮") },
             "U1 上屏时学")
         files(bounds0 .. "gvdh\t归档\tannq\t按钮\n",
-            row("gvdh", "鬼当", 5, true) .. row("xyyu", "星语", 6, true) .. row("gvdh", "归档") .. row("annq", "按钮"),
+            row("gvdh", "柜当", 5, true) .. row("xyyu", "星语", 6, true) .. row("gvdh", "归档") .. row("annq", "按钮"),
             "U1 上屏后")
         eq(ctx:get_property("nova_lm_undo"), "", "U1 上屏时不通知 nova_lm 撤销")
         eq(press_all(env, BACKSPACE), 2, "U1 退格交给应用")

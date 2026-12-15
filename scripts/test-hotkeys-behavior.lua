@@ -213,7 +213,7 @@ local function make_sample_tree(focused_idx)
     local f1 = focused_idx == 1 and "0fa0" or "0oa0"
     local f2 = focused_idx == 2 and "0fa0" or "0a0"
     return table.concat({
-        f1 .. "\t0\t4\tgvdh\t归档" .. SEP .. "\t鬼当" .. SEP .. SEP .. "4\t贵党" .. SEP .. SEP .. "4",
+        f1 .. "\t0\t4\tgvdh\t归档" .. SEP .. "\t柜当" .. SEP .. SEP .. "4\t贵党" .. SEP .. SEP .. "4",
         f2 .. "\t4\t8\tannq\t按钮" .. SEP .. "\t暗牛" .. SEP .. SEP .. "8",
     }, "\n")
 end
@@ -261,8 +261,8 @@ do
     local rc = tree_keys.func(make_key(string.byte("1"), { alt = true }), env)
     check(rc == 1, string.format("tree_keys select_num:1 overview: expected rc=1 got=%s", tostring(rc)))
     local pins = ctx:get_property("nova_pins") or ""
-    check(pins:find("0:4:gvdh:h:鬼当", 1, true) ~= nil,
-        string.format("tree_keys select_num:1 overview: expected pin '0:4:gvdh:h:鬼当' got='%s'", pins))
+    check(pins:find("0:4:gvdh:h:柜当", 1, true) ~= nil,
+        string.format("tree_keys select_num:1 overview: expected pin '0:4:gvdh:h:柜当' got='%s'", pins))
     check(st.refresh_calls() == 1, "tree_keys select_num:1 overview: expected refresh")
 
     local env2, ctx2, st2 = make_env({ input = "gvdhannq" })
@@ -376,14 +376,14 @@ do
     local env, ctx, st = make_env({ input = "gvdhannq" })
     ctx:set_property("nova_tree", make_sample_tree(1))
     ctx:set_property("nova_cursor", "4")
-    ctx:set_property("nova_focus_alts", "0:4:鬼当\n0:4:贵党\n")
+    ctx:set_property("nova_focus_alts", "0:4:柜当\n0:4:贵党\n")
 
     local rc1 = tree_keys.func(make_key(string.byte("n"), { ctrl = true }), env)
     check(rc1 == 1 and ctx.input == "gvdhannq",
         string.format("tree_keys cycle_alt:1 step1: expected rc=1 input='gvdhannq' got rc=%s input='%s'",
             tostring(rc1), ctx.input))
-    check((ctx:get_property("nova_pins") or ""):find("0:4:gvdh:h:鬼当", 1, true) ~= nil,
-        string.format("tree_keys cycle_alt:1 step1: expected pin '鬼当' got='%s'", tostring(ctx:get_property("nova_pins"))))
+    check((ctx:get_property("nova_pins") or ""):find("0:4:gvdh:h:柜当", 1, true) ~= nil,
+        string.format("tree_keys cycle_alt:1 step1: expected pin '柜当' got='%s'", tostring(ctx:get_property("nova_pins"))))
     check((ctx:get_property("nova_cycle") or ""):match("^1:") ~= nil,
         string.format("tree_keys cycle_alt:1 step1: expected nova_cycle^1: got='%s'", tostring(ctx:get_property("nova_cycle"))))
 
@@ -393,8 +393,8 @@ do
             tostring(rc2), tostring(ctx:get_property("nova_pins"))))
 
     local rc3 = tree_keys.func(make_key(string.byte("p"), { ctrl = true }), env)
-    check(rc3 == 1 and ctx.input == "gvdhannq" and (ctx:get_property("nova_pins") or ""):find("0:4:gvdh:h:鬼当", 1, true) ~= nil,
-        string.format("tree_keys cycle_alt:-1 step1: expected pin '鬼当' got rc=%s input='%s' pins='%s'",
+    check(rc3 == 1 and ctx.input == "gvdhannq" and (ctx:get_property("nova_pins") or ""):find("0:4:gvdh:h:柜当", 1, true) ~= nil,
+        string.format("tree_keys cycle_alt:-1 step1: expected pin '柜当' got rc=%s input='%s' pins='%s'",
             tostring(rc3), ctx.input, tostring(ctx:get_property("nova_pins"))))
 
     local rc4 = tree_keys.func(make_key(string.byte("p"), { ctrl = true }), env)
@@ -439,7 +439,7 @@ do
     local function column_tree(focused_idx)
         local function flags(i, base) return focused_idx == i and "0fa0" or base end
         return table.concat({
-            flags(1, "0a0") .. "\t0\t4\tgvdh\t归档" .. SEP .. "\t鬼当" .. SEP .. SEP .. "4" ..
+            flags(1, "0a0") .. "\t0\t4\tgvdh\t归档" .. SEP .. "\t柜当" .. SEP .. SEP .. "4" ..
                 "\t档" .. SEP .. SEP .. "4" .. SEP .. "2",
             flags(2, "0oa0") .. "\t4\t8\tannq\t按钮" .. SEP .. "\t暗牛" .. SEP .. SEP .. "8",
             flags(3, "0a0") .. "\t8\t12\tfhzl\t放在" .. SEP,
@@ -459,7 +459,7 @@ do
         string.format("column Shift+Tab: expected focus on block left of column (cursor 4) got '%s'",
             tostring(ctx2:get_property("nova_cursor"))))
 
-    -- 聚焦第 1 块，选整词「鬼当」：焦点挪到下一块（先放进下一块的第一个字母，记下起点，nova_sentences 出树时挪到块尾）。
+    -- 聚焦第 1 块，选整词「柜当」：焦点挪到下一块（先放进下一块的第一个字母，记下起点，nova_sentences 出树时挪到块尾）。
     local env3, ctx3 = make_env({ input = "gvdhannqfhzl" })
     ctx3:set_property("nova_tree", column_tree(1))
     ctx3:set_property("nova_cursor", "4")

@@ -1,9 +1,9 @@
 #!/bin/bash
 # 整句不变量与插件零副作用回归门禁（实机 librime + GPT-2 + 真实市场钩子插件）。
 # 验证内容：
-#   1. 句末真词保护：「把」+ gvdh 保持「归档」，不误改成散字「鬼当」；
-#   2. 整句连打稳定：「把」+ gvdhannqfhzlvemeyige -> 「归档按钮放在这么一个」；
-#   3. 右文到位正常纠偏：「把」+ gvdhrkkj -> 「鬼当人看」；
+#   1. 句末真词保护：「你」+ zluo 保持「再说」，不误改成词表外的「在说」；
+#   2. 整句连打稳定：「你」+ zluoyibmvegewfti -> 「再说一遍这个问题」；
+#   3. 右文到位正常纠偏：「你」+ zluoufme -> 「在说什么」；
 #   4. 句末真词对真词正常重选：「这个方案」+ tlvh -> 「太长」（不被误拦）；
 #   5. 全开 nova-plugins 市场增强钩子（sp-jianpin/sp-typo-*/abbrev-memory/last-word-alts/idle-reveal）
 #      vs 全关对拍：完整双拼整句首选与辅助码筛字（gvAX、gvdhMD、gv`ax）必须 100% 逐字节一致。
@@ -156,18 +156,18 @@ int main(int argc, char** argv) {
 
   Runner r{api, sid};
 
-  // 1. Tail real-word protection: 「把」+ gvdh must stay 「归档」 (not 「鬼当」).
+  // 1. Tail real-word protection: 「你」+ zluo must stay 「再说」 (not the out-of-lexicon 「在说」).
   r.setup("zrm", "");
-  r.commit_keys("ba ");
-  expect_eq("tail_real_word_gvdh", r.type_and_get_cand0("gvdh"), "归档");
-  // Continuing the sentence: 「把」+ gvdhannqfhzlvemeyige -> 「归档按钮放在这么一个」.
-  std::string full_base = r.type_and_get_cand0("annqfhzlvemeyige");
-  expect_eq("full_sentence_guidang", full_base, "归档按钮放在这么一个");
+  r.commit_keys("ni ");
+  expect_eq("tail_real_word_zluo", r.type_and_get_cand0("zluo"), "再说");
+  // Continuing the sentence: 「你」+ zluoyibmvegewfti -> 「再说一遍这个问题」.
+  std::string full_base = r.type_and_get_cand0("yibmvegewfti");
+  expect_eq("full_sentence_zaishuo", full_base, "再说一遍这个问题");
 
-  // 2. Right context arrives -> 「把」+ gvdhrfkj repicks to 「鬼当人看」.
+  // 2. Right context arrives -> 「你」+ zluoufme repicks to 「在说什么」.
   r.setup("zrm", "");
-  r.commit_keys("ba ");
-  expect_eq("right_context_guidangrenkan", r.type_and_get_cand0("gvdhrfkj"), "鬼当人看");
+  r.commit_keys("ni ");
+  expect_eq("right_context_zaishuoshenme", r.type_and_get_cand0("zluoufme"), "在说什么");
 
   // 3. Real-word-to-real-word tail repick still works: 「这个方案」+ tlih -> 「太长」.
   r.setup("zrm", "");
@@ -224,11 +224,11 @@ int main(int argc, char** argv) {
   // 5. Zero-side-effect parity with ALL marketplace enhancer hooks enabled.
   if (!hooks_prop.empty()) {
     r.setup("zrm", hooks_prop);
-    r.commit_keys("ba ");
-    std::string gvdh_hooks = r.type_and_get_cand0("gvdh");
-    std::string gvdh_tree = r.get_tree();
-    expect_eq("hooks_gvdh_cand0", gvdh_hooks, "归档");
-    std::string full_hooks = r.type_and_get_cand0("annqfhzlvemeyige");
+    r.commit_keys("ni ");
+    std::string zluo_hooks = r.type_and_get_cand0("zluo");
+    std::string zluo_tree = r.get_tree();
+    expect_eq("hooks_zluo_cand0", zluo_hooks, "再说");
+    std::string full_hooks = r.type_and_get_cand0("yibmvegewfti");
     expect_eq("hooks_full_sentence_parity", full_hooks, full_base);
 
     r.setup("zrm", hooks_prop);
@@ -317,36 +317,36 @@ int main(int argc, char** argv) {
       return out;
     };
 
-    // 8a. 「把」+ gvdh with reranker enabled stays 「归档」.
+    // 8a. 「你」+ zluo with reranker enabled stays 「再说」.
     r.setup("zrm", "");
-    r.commit_keys("ba ");
-    r.type_and_get_cand0("gvdh");
-    expect_eq("reranker_tail_ba_gvdh", trigger_idle_rerank(), "归档");
+    r.commit_keys("ni ");
+    r.type_and_get_cand0("zluo");
+    expect_eq("reranker_tail_ni_zluo", trigger_idle_rerank(), "再说");
 
-    // 8b. 3-syllable bagvdh meets reranker_min_syllables (3) so Stage-2 MAP (has_rr_map=true) actively scores
-    //     and prefers 把鬼当, yet tail_real_word_guard preserves tail real word 归档 -> 「把归档」.
+    // 8b. 3-syllable nizluo meets reranker_min_syllables (3) so Stage-2 MAP (has_rr_map=true) actively scores
+    //     and prefers 你在说, yet tail_real_word_guard preserves tail real word 再说 -> 「你再说」.
     r.setup("zrm", "");
-    r.type_and_get_cand0("bagvdh");
-    expect_eq("reranker_tail_bagvdh_rr_map", trigger_idle_rerank(), "把归档");
+    r.type_and_get_cand0("nizluo");
+    expect_eq("reranker_tail_nizluo_rr_map", trigger_idle_rerank(), "你再说");
 
-    // 8c. Once right context arrives (「把」+ gvdhrfkj), Stage-2 MAP repicks normally -> 「鬼当人看」.
+    // 8c. Once right context arrives (「你」+ zluoufme), Stage-2 MAP repicks normally -> 「在说什么」.
     r.setup("zrm", "");
-    r.commit_keys("ba ");
-    r.type_and_get_cand0("gvdhrfkj");
-    expect_eq("reranker_right_context_guidangrenkan", trigger_idle_rerank(), "鬼当人看");
+    r.commit_keys("ni ");
+    r.type_and_get_cand0("zluoufme");
+    expect_eq("reranker_right_context_zaishuoshenme", trigger_idle_rerank(), "在说什么");
 
-    // Verify debug.log proves Stage-2 reranker (rr=) actually executed on bagvdh and gvdhrfkj (non-vacuous).
+    // Verify debug.log proves Stage-2 reranker (rr=) actually executed on nizluo and zluoufme (non-vacuous).
     std::ifstream dbg(std::string(user_dir) + "/nova_lm/debug.log");
     std::string line;
-    bool saw_bagvdh_rr = false, saw_gvdhrfkj_rr = false;
+    bool saw_nizluo_rr = false, saw_zluoufme_rr = false;
     while (std::getline(dbg, line)) {
-      if (line.find("\tkey\tbagvdh\t") != std::string::npos && line.find(" rr=") != std::string::npos)
-        saw_bagvdh_rr = true;
-      if (line.find("\tkey\tgvdhrfkj\t") != std::string::npos && line.find(" rr=") != std::string::npos)
-        saw_gvdhrfkj_rr = true;
+      if (line.find("\tkey\tnizluo\t") != std::string::npos && line.find(" rr=") != std::string::npos)
+        saw_nizluo_rr = true;
+      if (line.find("\tkey\tzluoufme\t") != std::string::npos && line.find(" rr=") != std::string::npos)
+        saw_zluoufme_rr = true;
     }
-    expect_eq("reranker_bagvdh_stage2_executed", saw_bagvdh_rr ? "1" : "0", "1");
-    expect_eq("reranker_gvdhrfkj_stage2_executed", saw_gvdhrfkj_rr ? "1" : "0", "1");
+    expect_eq("reranker_nizluo_stage2_executed", saw_nizluo_rr ? "1" : "0", "1");
+    expect_eq("reranker_zluoufme_stage2_executed", saw_zluoufme_rr ? "1" : "0", "1");
   }
 
   // 9. Real-librime Lua allocator OOM isolation: string doubling, gsub doubling, and pcall-wrapped OOM.
