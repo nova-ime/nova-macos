@@ -14,6 +14,10 @@
 #include <filesystem>
 #ifndef _WIN32
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #else
 #include <windows.h>
 #endif
@@ -52,9 +56,10 @@ class TreeLM {
 
   ~TreeLM() {
     if (galloc_) ggml_gallocr_free(galloc_);
+    release_mmap();
     for (auto *b : {kbuf_, wbuf_, rbuf_, lbuf_})
       if (b) ggml_backend_buffer_free(b);
-    for (auto *c : {kctx_, wctx_, rctx_, lctx_})
+    for (auto *c : {kctx_, wctx_, rctx_, mctx_, lctx_})
       if (c) ggml_free(c);
     if (be_) ggml_backend_free(be_);
   }
@@ -64,7 +69,7 @@ class TreeLM {
   // empty means ggml's built-in search path.
   // prefer_gpu: try GPU backend first (Metal / CUDA / Vulkan) and automatically fall back to CPU.
   bool load(const std::string &path, int threads, int cap, const std::string &backend_dir = "", bool want_ent = false,
-            bool want_seg = false, bool allow_repack = true, bool prefer_gpu = false) {
+            bool want_seg = false, bool allow_repack = true, bool prefer_gpu = false, bool use_mmap = true) {
     if (be_ || threads <= 0 || cap <= 0) return false;
     // The CPU backend runs on libomp, whose workers busy-wait 200 ms after each parallel region by default.
     // In an input method that burns several cores after every key. 0 is slower (a graph wakes
@@ -237,6 +242,27 @@ class TreeLM {
     ggml_init_params ip{ggml_tensor_overhead() * (nt + 2 * L_ + 4), nullptr, true};
     wctx_ = ggml_init(ip);
     rctx_ = ggml_init(ip);
+    mctx_ = ggml_init(ip);
+    const char *no_mmap_env = std::getenv("NOVA_LM_NO_MMAP");
+    if (use_mmap && !(no_mmap_env && no_mmap_env[0] && no_mmap_env[0] != '0')) {
+      map_file_readonly(path);
+    }
+    if (mmap_ptr_) {
+      size_t max_tensor = 0;
+      for (int64_t i = 0; i < nt; i++) {
+        ggml_tensor *src = ggml_get_tensor(meta, gguf_get_tensor_name(g, i));
+        if (src) max_tensor = std::max(max_tensor, ggml_nbytes(src));
+      }
+      ggml_backend_dev_t dev = ggml_backend_get_device(be_);
+      ggml_backend_dev_props props{};
+      ggml_backend_dev_get_props(dev, &props);
+      if (props.caps.buffer_from_host_ptr) {
+        mbuf_ = ggml_backend_dev_buffer_from_host_ptr(dev, mmap_ptr_, mmap_size_, max_tensor);
+      }
+      if (!mbuf_ && !is_gpu_) {
+        mbuf_ = ggml_backend_cpu_buffer_from_ptr(mmap_ptr_, mmap_size_);
+      }
+    }
     auto is_mm = [](const char *n) {
       for (const char *s : {"attn_qkv.weight", "attn_qkv_gate.weight", "attn_gate.weight",
                             "attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight",
@@ -335,13 +361,17 @@ class TreeLM {
       }
     }
     bool has_out = gguf_find_tensor(g, "output.weight") >= 0;
+    const size_t data_offset = gguf_get_data_offset(g);
+    size_t mmap_weight_bytes = 0;
     for (int64_t i = 0; i < nt; i++) {
       if (fused[i]) continue;
       const char *n = gguf_get_tensor_name(g, i);
       ggml_tensor *src = ggml_get_tensor(meta, n);
       bool rp = is_mm(n) && can_repack_tensor(src, repack);
-      ggml_tensor *t = ggml_dup_tensor(rp ? rctx_ : wctx_, src);
+      bool can_mmap = !rp && mbuf_ != nullptr;
+      ggml_tensor *t = ggml_dup_tensor(rp ? rctx_ : (can_mmap ? mctx_ : wctx_), src);
       if (rp) ++repacked_;
+      else if (can_mmap) ++mapped_;
       else ++plain_;
       if (is_mm(n)) type_bytes[src->type] += ggml_nbytes(src);
       ggml_set_name(t, n);
@@ -352,11 +382,24 @@ class TreeLM {
         ggml_set_name(tied, "output.weight");
         ++repacked_;
       }
-      uploads.push_back({t, tied, {i}});
+      if (can_mmap) {
+        void *addr = static_cast<uint8_t *>(mmap_ptr_) + data_offset + gguf_get_tensor_offset(g, i);
+        if (ggml_backend_tensor_alloc(mbuf_, t, addr) != GGML_STATUS_SUCCESS) {
+          release_mmap();
+          gguf_free(g);
+          ggml_free(meta);
+          return false;
+        }
+        mmap_weight_bytes += ggml_nbytes(t);
+        if (tied) uploads.push_back({tied, nullptr, {i}});
+      } else {
+        uploads.push_back({t, tied, {i}});
+      }
     }
-    wbuf_ = ggml_backend_alloc_ctx_tensors(wctx_, be_);
+    if (plain_) wbuf_ = ggml_backend_alloc_ctx_tensors(wctx_, be_);
     if (repacked_) rbuf_ = ggml_backend_alloc_ctx_tensors_from_buft(rctx_, repack);
-    if (!wbuf_ || (repacked_ && !rbuf_)) {
+    if ((plain_ && !wbuf_) || (repacked_ && !rbuf_)) {
+      release_mmap();
       gguf_free(g);
       ggml_free(meta);
       return false;
@@ -364,39 +407,79 @@ class TreeLM {
     // Final guard before any repack set_tensor can dereference tensor->extra.
     for (auto &d : uploads)
       if ((rbuf_ && d.tensor->buffer == rbuf_ && !d.tensor->extra) || (d.tied && !d.tied->extra)) {
+        release_mmap();
         gguf_free(g);
         ggml_free(meta);
         return false;
       }
-    weight_bytes_ = ggml_backend_buffer_get_size(wbuf_) + (rbuf_ ? ggml_backend_buffer_get_size(rbuf_) : 0);
+    weight_bytes_ = mmap_weight_bytes + (wbuf_ ? ggml_backend_buffer_get_size(wbuf_) : 0) +
+                    (rbuf_ ? ggml_backend_buffer_get_size(rbuf_) : 0);
     size_t dominant = 0;
     for (auto &entry : type_bytes)
       if (entry.second > dominant) {
         dominant = entry.second;
         quant_ = ggml_type_name(entry.first);
       }
-    FILE *f = fopen(path.c_str(), "rb");
-    bool ok = f != nullptr;
+    FILE *f = mmap_ptr_ ? nullptr : open_file_rb(path);
+    bool ok = mmap_ptr_ != nullptr || f != nullptr;
     std::vector<char> tmp;
+#ifndef _WIN32
+    const size_t page_sz = (size_t)sysconf(_SC_PAGESIZE);
+    auto drop_repacked_pages = [&](size_t off, size_t len) {
+      if (!mmap_ptr_ || page_sz == 0) return;
+      uintptr_t base = reinterpret_cast<uintptr_t>(mmap_ptr_);
+      uintptr_t s = (base + off + page_sz - 1) & ~(page_sz - 1);
+      uintptr_t e = (base + off + len) & ~(page_sz - 1);
+      if (e > s) madvise(reinterpret_cast<void *>(s), e - s, MADV_DONTNEED);
+    };
+#endif
     for (const auto &upload : uploads) {
       if (!ok) break;
+      if (mmap_ptr_ && upload.parts.size() == 1) {
+        int64_t id = upload.parts[0];
+        size_t off = data_offset + gguf_get_tensor_offset(g, id);
+        size_t bytes = ggml_nbytes(upload.tensor);
+        const void *src_ptr = static_cast<const uint8_t *>(mmap_ptr_) + off;
+        ggml_backend_tensor_set(upload.tensor, src_ptr, 0, bytes);
+        if (upload.tied) ggml_backend_tensor_set(upload.tied, src_ptr, 0, bytes);
+#ifndef _WIN32
+        if (!upload.tied && rbuf_ && upload.tensor->buffer == rbuf_) drop_repacked_pages(off, bytes);
+#endif
+        continue;
+      }
       tmp.resize(ggml_nbytes(upload.tensor));
       size_t offset = 0;
       for (int64_t id : upload.parts) {
         size_t bytes = ggml_nbytes(ggml_get_tensor(meta, gguf_get_tensor_name(g, id)));
-        ok = fseek(f, (long)(gguf_get_data_offset(g) + gguf_get_tensor_offset(g, id)), SEEK_SET) == 0 &&
-             fread(tmp.data() + offset, 1, bytes, f) == bytes;
-        if (!ok) break;
+        size_t file_off = data_offset + gguf_get_tensor_offset(g, id);
+        if (mmap_ptr_) {
+          std::memcpy(tmp.data() + offset, static_cast<const uint8_t *>(mmap_ptr_) + file_off, bytes);
+        } else {
+          ok = fseek(f, (long)file_off, SEEK_SET) == 0 && fread(tmp.data() + offset, 1, bytes, f) == bytes;
+          if (!ok) break;
+        }
         offset += bytes;
       }
       if (!ok) break;
       ggml_backend_tensor_set(upload.tensor, tmp.data(), 0, tmp.size());
       if (upload.tied) ggml_backend_tensor_set(upload.tied, tmp.data(), 0, tmp.size());
+#ifndef _WIN32
+      if (mmap_ptr_ && !upload.tied) {
+        for (int64_t id : upload.parts) {
+          size_t bytes = ggml_nbytes(ggml_get_tensor(meta, gguf_get_tensor_name(g, id)));
+          drop_repacked_pages(data_offset + gguf_get_tensor_offset(g, id), bytes);
+        }
+      }
+#endif
     }
     if (f) fclose(f);
+    if (mmap_ptr_ && mapped_ == 0) release_mmap();
     gguf_free(g);
     ggml_free(meta);
-    if (!ok) return false;
+    if (!ok) {
+      release_mmap();
+      return false;
+    }
     wte_ = W("token_embd.weight");
     wpe_ = W("position_embd.weight");
     out_ = W("output.weight");
@@ -1524,8 +1607,80 @@ class TreeLM {
   }
 
   ggml_tensor *W(const char *n) const {
-    ggml_tensor *t = ggml_get_tensor(rctx_, n);
-    return t ? t : ggml_get_tensor(wctx_, n);
+    if (ggml_tensor *t = ggml_get_tensor(rctx_, n)) return t;
+    if (ggml_tensor *t = ggml_get_tensor(mctx_, n)) return t;
+    return ggml_get_tensor(wctx_, n);
+  }
+
+#ifdef _WIN32
+  static std::wstring utf8_to_wide(const std::string &s) {
+    if (s.empty()) return {};
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring w(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
+    return w;
+  }
+#endif
+
+  static FILE *open_file_rb(const std::string &path) {
+#ifdef _WIN32
+    std::wstring wp = utf8_to_wide(path);
+    return wp.empty() ? nullptr : _wfopen(wp.c_str(), L"rb");
+#else
+    return fopen(path.c_str(), "rb");
+#endif
+  }
+
+  void map_file_readonly(const std::string &path) {
+#ifdef _WIN32
+    std::wstring wp = utf8_to_wide(path);
+    if (wp.empty()) return;
+    HANDLE hFile = CreateFileW(wp.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(hFile, &sz) || sz.QuadPart <= 0) {
+      CloseHandle(hFile);
+      return;
+    }
+    HANDLE hMap = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    CloseHandle(hFile);
+    if (!hMap) return;
+    void *p = MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, 0);
+    CloseHandle(hMap);
+    if (!p) return;
+    mmap_ptr_ = p;
+    mmap_size_ = static_cast<size_t>(sz.QuadPart);
+#else
+    int fd = open(path.c_str(), O_RDONLY);
+    if (fd < 0) return;
+    struct stat st{};
+    if (fstat(fd, &st) == 0 && st.st_size > 0) {
+      void *p = mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_SHARED, fd, 0);
+      if (p != MAP_FAILED) {
+        mmap_ptr_ = p;
+        mmap_size_ = static_cast<size_t>(st.st_size);
+      }
+    }
+    close(fd);
+#endif
+  }
+
+  void release_mmap() {
+    if (mbuf_) {
+      ggml_backend_buffer_free(mbuf_);
+      mbuf_ = nullptr;
+    }
+    if (mmap_ptr_) {
+#ifdef _WIN32
+      UnmapViewOfFile(mmap_ptr_);
+#else
+      munmap(mmap_ptr_, mmap_size_);
+#endif
+      mmap_ptr_ = nullptr;
+      mmap_size_ = 0;
+    }
   }
 
   struct LayerWeights {
@@ -1588,11 +1743,13 @@ class TreeLM {
   std::vector<bool> is_recr_;
   std::string arch_, quant_ = "unknown", backend_name_ = "CPU";
   float rms_eps_ = 1e-5f, rope_freq_base_ = 10000.f, rope_freq_base_local_ = 10000.f;
-  int repacked_ = 0, plain_ = 0;
+  int repacked_ = 0, plain_ = 0, mapped_ = 0;
   size_t weight_bytes_ = 0, kv_bytes_ = 0;
   ggml_backend_t be_ = nullptr;
-  ggml_context *wctx_ = nullptr, *rctx_ = nullptr, *kctx_ = nullptr, *lctx_ = nullptr;
-  ggml_backend_buffer_t wbuf_ = nullptr, rbuf_ = nullptr, kbuf_ = nullptr, lbuf_ = nullptr;
+  ggml_context *wctx_ = nullptr, *rctx_ = nullptr, *mctx_ = nullptr, *kctx_ = nullptr, *lctx_ = nullptr;
+  ggml_backend_buffer_t wbuf_ = nullptr, rbuf_ = nullptr, mbuf_ = nullptr, kbuf_ = nullptr, lbuf_ = nullptr;
+  void *mmap_ptr_ = nullptr;
+  size_t mmap_size_ = 0;
   ggml_gallocr_t galloc_ = nullptr;
   ggml_tensor *wte_ = nullptr, *wpe_ = nullptr, *out_ = nullptr, *score_out_ = nullptr, *rope_freqs_ = nullptr;
   ggml_tensor *output_norm_ = nullptr, *output_bias_ = nullptr, *output_head_bias_ = nullptr;
