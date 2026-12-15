@@ -22,6 +22,9 @@ TMP=$(mktemp -d -t nova-invariants)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/user/nova_lm" "$TMP/log" "$TMP/shared"
 touch "$TMP/user/nova_lm/debug.on"
+# NOVA_INV_SEED：一个目录，里面的文件先拷进用户目录（如 nova_lm/personal_memory_apps.tsv），
+# 用来验证带着个人记忆时整句保护照样成立。配合 NOVA_INV_APP 设当前 App。
+if [ -n "${NOVA_INV_SEED:-}" ]; then cp -R "$NOVA_INV_SEED"/. "$TMP/user/"; fi
 for item in "$SS"/*; do
   base="$(basename "$item")"
   if [ "$base" = "lua" ]; then
@@ -137,6 +140,8 @@ int main(int argc, char** argv) {
 
   RimeSessionId sid = api->create_session();
   api->select_schema(sid, "nova");
+  // NOVA_INV_APP：像前端那样给会话设当前 App（按 App 学词、按 App 的个人记忆按它取）。
+  if (const char* app = getenv("NOVA_INV_APP"); app && *app) api->set_property(sid, "nova_lm_app", app);
   // Wait for async GPT-2 model load in nova_lm_filter.
   api->process_key(sid, 'a', 0);
   for (int i = 0; i < 40; ++i) {
