@@ -174,7 +174,7 @@ final class SquirrelInputController: IMKInputController {
               let raw = rimeProperty("nova_qp_raw") ?? ""
               let input = rimeAPI.get_input(session).map { String(cString: $0) } ?? ""
               let pending = rimeProperty("nova_pending_prefix") ?? ""
-              commit(string: pending + (raw.isEmpty ? input : raw))
+              commit(string: novaOutput(pending) + (raw.isEmpty ? input : raw))
               rimeAPI.clear_composition(session)
             }
             rimeAPI.set_option(session, "ascii_mode", true)
@@ -476,7 +476,7 @@ final class SquirrelInputController: IMKInputController {
         let pending = rimeProperty("nova_pending_prefix") ?? ""
         let rest = raw.isEmpty ? String(cString: input) : raw
         if !(pending + rest).isEmpty {
-          commit(string: pending + rest)
+          commit(string: novaOutput(pending) + rest)
         }
         rimeAPI.clear_composition(session)
       }
@@ -495,6 +495,20 @@ final class SquirrelInputController: IMKInputController {
   }
 
   // 读 Rime 上下文的属性。没有这个属性，或者 4096 字节放不下时返回 nil。
+  // 繁体输出（会话属性 nova_output，由 mode-switch 这类插件设置）：引擎上屏已在 librime 里转换，
+  // 前端自己发的上屏（左 Shift、切走输入法时的暂存前文）和行内预编辑在这里转；没设时原样返回。
+  private func novaOutput(_ text: String) -> String {
+    guard session != 0, !text.isEmpty, let converted = nova_ui_rime_output(rimeHandle, session, text) else { return text }
+    defer { free(converted) }
+    return String(cString: converted)
+  }
+
+  // 行内预编辑带 UTF-16 下标：转换后长度不变才用转换后的文字（s2twp 会改词，改了长度就保持原文）。
+  private func novaOutputSameLength(_ text: String) -> String {
+    let converted = novaOutput(text)
+    return converted.utf16.count == text.utf16.count ? converted : text
+  }
+
   private func rimeProperty(_ name: String) -> String? {
     var buffer = [CChar](repeating: 0, count: 4096)
     guard rimeAPI.get_property(session, name, &buffer, buffer.count), buffer[buffer.count - 1] == 0 else { return nil }
@@ -839,13 +853,13 @@ private extension SquirrelInputController {
         let start = min(start, candidatePreview.endIndex)
         // caret can be either before or after the selected range.
         let caretPos = caretPos <= start ? caretPos : endOfCandidatePreview
-        show(preedit: candidatePreview,
+        show(preedit: novaOutputSameLength(candidatePreview),
              selRange: NSRange(location: start.utf16Offset(in: candidatePreview),
                                length: candidatePreview.utf16.distance(from: start, to: candidatePreview.endIndex)),
              caretPos: caretPos.utf16Offset(in: candidatePreview))
       } else {
         if inlinePreedit {
-          show(preedit: preedit, selRange: NSRange(location: start.utf16Offset(in: preedit), length: preedit.utf16.distance(from: start, to: end)), caretPos: caretPos.utf16Offset(in: preedit))
+          show(preedit: novaOutputSameLength(preedit), selRange: NSRange(location: start.utf16Offset(in: preedit), length: preedit.utf16.distance(from: start, to: end)), caretPos: caretPos.utf16Offset(in: preedit))
         } else {
           // TRICKY: display a non-empty string to prevent iTerm2 from echoing
           // each character in preedit. note this is a full-shape space U+3000;

@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "nova_version": "1.0.6",
+  "nova_version": "1.0.6.3",
   "common_manifest_keys": [
     "id",
     "type",
@@ -18,7 +18,9 @@
   ],
   "allowed_capabilities": [
     "clear_composition",
-    "override_empty_tree"
+    "override_empty_tree",
+    "toggle_mode",
+    "transform_text"
   ],
   "allowed_hook_points": [
     "key",

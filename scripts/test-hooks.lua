@@ -962,6 +962,90 @@ return {
         "add_alts preserves UTF-8 bytes 0x80..0x9F under UTF-8 locale (" .. tostring(utf8_loc) .. ")")
 end
 
+-- 9. toggle_mode / transform_text：set_option、refresh、set_output，以及 nova_output 的归属清理
+do
+    local p_out = tmp_root .. "/plugin_output/"
+    local p_nocap = tmp_root .. "/plugin_output_nocap/"
+    mkdir(p_out); mkdir(p_nocap)
+    local opts, refreshed = {}, 0
+    ctx.set_option = function(self, k, v) opts[k] = v end
+    ctx.get_option = function(self, k) return opts[k] end
+    ctx.is_composing = function() return true end
+    ctx.refresh_non_confirmed_composition = function() refreshed = refreshed + 1 end
+    write_file(p_out .. "manifest.yaml", "id: plugin_output\ntype: hook\ncapabilities: [toggle_mode, transform_text]\n")
+    write_file(p_out .. "hook.lua", [[
+        local mode = ""
+        return {
+            on_key = function(key, c)
+                if key.keycode == 0x46 then
+                    mode = (mode == "") and "s2t.json" or ""
+                    assert(nova.set_output(c, mode))
+                    nova.refresh(c)
+                    return true
+                end
+                if key.keycode == 0x2e then
+                    return nova.set_option(c, "ascii_punct", true) and nova.set_option(c, "evil_option", true) == false
+                end
+                if key.keycode == 0x41 then
+                    return nova.set_output(c, "../../etc/passwd.json") == false and nova.set_output(c, "t2s.json") == false
+                end
+            end,
+            on_filter = function(cands, c)
+                -- 只能设输出方式，不能改候选：这里什么都不返回
+                nova.set_output(c, mode)
+                return nil
+            end,
+            on_commit = function(text, c)
+                -- on_commit 里不许设
+                assert(nova.set_output(c, "s2t.json") == false)
+            end,
+        }
+    ]])
+    ctx:set_property("nova_output", "")
+    ctx:set_property("nova_output_owner", "")
+    ctx:set_property("nova_hooks", p_out)
+    ctx:set_property("nova_plugins_gen", "out_1")
+    check(hooks.processor.func({ keycode = 0x46 }, env) == 1, "set_output hotkey accepted")
+    check(ctx:get_property("nova_output") == "s2t.json" and ctx:get_property("nova_output_owner") == "plugin_output",
+        "set_output sets nova_output and owner")
+    check(refreshed == 1, "refresh calls refresh_non_confirmed_composition")
+    check(hooks.processor.func({ keycode = 0x2e }, env) == 1 and opts.ascii_punct == true and opts.evil_option == nil,
+        "set_option toggles whitelisted option only")
+    check(hooks.processor.func({ keycode = 0x41 }, env) == 1 and ctx:get_property("nova_output") == "s2t.json",
+        "set_output rejects configs outside the whitelist")
+    local out = {}
+    yield = function(c) out[#out + 1] = c end
+    local c1 = Candidate("sentence", 0, 4, "头发")
+    hooks.filter.func(stream({ c1 }), env)
+    check(#out == 1 and rawequal(out[1], c1) and out[1].text == "头发", "candidates stay Simplified with output set")
+    ctx:fire_commit("头发")
+    check(ctx:get_property("nova_output") == "s2t.json", "set_output refused in on_commit")
+    check(hooks.processor.func({ keycode = 0x46 }, env) == 1 and ctx:get_property("nova_output") == ""
+        and ctx:get_property("nova_output_owner") == "", "toggling off clears output and owner")
+    hooks.processor.func({ keycode = 0x46 }, env)
+    -- 插件卸载后：下一键宿主清掉 nova_output
+    ctx:set_property("nova_hooks", "")
+    ctx:set_property("nova_plugins_gen", "out_2")
+    hooks.processor.func({ keycode = 0x61 }, env)
+    check(ctx:get_property("nova_output") == "" and ctx:get_property("nova_output_owner") == "",
+        "nova_output cleared once its plugin is gone")
+    -- 伪造的属性（没有主人，或主人没有 transform_text）也清掉
+    write_file(p_nocap .. "manifest.yaml", "id: plugin_output_nocap\ntype: hook\n")
+    write_file(p_nocap .. "hook.lua", [[
+        return { on_key = function(key, c)
+            local ok = pcall(function() nova.set_output(c, "s2t.json") end)
+            return ok == false
+        end }
+    ]])
+    ctx:set_property("nova_hooks", p_nocap)
+    ctx:set_property("nova_plugins_gen", "out_3")
+    ctx:set_property("nova_output", "s2t.json")
+    ctx:set_property("nova_output_owner", "plugin_output_nocap")
+    check(hooks.processor.func({ keycode = 0x61 }, env) == 1, "set_output without capability raises")
+    check(ctx:get_property("nova_output") == "", "owner without transform_text cannot keep nova_output")
+    ctx.set_option, ctx.get_option, ctx.is_composing, ctx.refresh_non_confirmed_composition = nil, nil, nil, nil
+end
+
 hooks.processor.fini(env)
 os.execute('rm -rf "' .. tmp_root .. '"')
 

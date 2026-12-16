@@ -472,7 +472,7 @@ clang++ -std=c++17 -O2 "$TMP/test.cc" \
 
 HOOKS=""
 if [ -d "$PLUGINS_REPO" ]; then
-  for id in idle-reveal abbrev-memory sp-jianpin sp-typo-adjacent sp-typo-swap last-word-alts; do
+  for id in idle-reveal abbrev-memory sp-jianpin sp-typo-adjacent sp-typo-swap last-word-alts mode-switch; do
     if [ -f "$PLUGINS_REPO/$id/hook.lua" ]; then
       HOOKS+="$PLUGINS_REPO/$id/"$'\n'
     fi

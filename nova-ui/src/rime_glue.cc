@@ -4,6 +4,8 @@
 #endif
 #include <rime_api.h>
 
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -32,6 +34,26 @@ bool Property(void* api, uintptr_t session, const char* name, size_t capacity, s
   return true;
 }
 
+// 繁体输出（会话属性 nova_output，见 librime 补丁里的 RimeNovaOutputConvert）：只转给界面看的文字，
+// 引擎里的词块树、候选、学词一律是简体。没设 nova_output 时原样返回。
+std::string Output(const std::string& config, const char* text) {
+  if (!text) return std::string();
+  if (config.empty() || !*text) return text;
+  char* converted = RimeNovaOutputConvert(config.c_str(), text);
+  if (!converted) return text;
+  std::string out = converted;
+  RimeNovaOutputFree(converted);
+  return out;
+}
+
+size_t Utf16Length(const std::string& s) {
+  size_t n = 0;
+  for (unsigned char c : s) {
+    if ((c & 0xC0) != 0x80) n += (c >= 0xF0) ? 2 : 1;
+  }
+  return n;
+}
+
 }  // namespace
 
 NovaUIContentHandle* nova_ui_rime_assemble(void* api, uintptr_t session, const NovaUIAssembleInput* base) {
@@ -53,6 +75,31 @@ NovaUIContentHandle* nova_ui_rime_assemble(void* api, uintptr_t session, const N
   in.prop_qp_map = has_map ? map.c_str() : nullptr;
   in.prop_qp_caret = has_caret ? caret.c_str() : nullptr;
   in.prop_pending_prefix = has_pending ? pending.c_str() : nullptr;
+
+  std::string output;
+  Property(api, session, "nova_output", 64, &output);
+  std::vector<std::string> texts;
+  std::vector<const char*> text_ptrs;
+  std::string preedit;
+  if (!output.empty()) {
+    if (has_tree) tree = Output(output, tree.c_str());
+    if (has_list) list = Output(output, list.c_str());
+    if (has_pending) pending = Output(output, pending.c_str());
+    in.prop_tree = has_tree ? tree.c_str() : nullptr;
+    in.prop_list = has_list ? list.c_str() : nullptr;
+    in.prop_pending_prefix = has_pending ? pending.c_str() : nullptr;
+    if (in.texts && in.count > 0) {
+      texts.reserve(in.count);
+      for (int i = 0; i < in.count; ++i) texts.push_back(Output(output, in.texts[i]));
+      for (const auto& t : texts) text_ptrs.push_back(t.c_str());
+      in.texts = text_ptrs.data();
+    }
+    // 预编辑带 UTF-16 下标的选中范围：转换后长度变了（s2twp 会改词）就不转，免得高亮错位。
+    if (in.preedit) {
+      preedit = Output(output, in.preedit);
+      if (Utf16Length(preedit) == Utf16Length(in.preedit)) in.preedit = preedit.c_str();
+    }
+  }
   return nova_ui_assemble(&in);
 }
 
@@ -77,4 +124,14 @@ int nova_ui_rime_turn_page(void* api, uintptr_t session, int up) {
 
 int nova_ui_rime_select_candidate(void* api, uintptr_t session, int index) {
   return A(api)->select_candidate_on_current_page(session, static_cast<size_t>(index)) ? 1 : 0;
+}
+
+char* nova_ui_rime_output(void* api, uintptr_t session, const char* text) {
+  if (!text) return nullptr;
+  std::string output;
+  Property(api, session, "nova_output", 64, &output);
+  const std::string out = Output(output, text);
+  char* buffer = static_cast<char*>(std::malloc(out.size() + 1));
+  if (buffer) std::memcpy(buffer, out.c_str(), out.size() + 1);
+  return buffer;
 }

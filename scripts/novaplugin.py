@@ -57,7 +57,7 @@ TYPE_MANIFEST_KEYS = {
     "model": {"arch", "role", "tokenizer", "context", "tau", "repick_tau", "reranker_weight", "eval", "charmap", "rare"},
     "punct": set(),
 }
-ALLOWED_CAPABILITIES = {"clear_composition", "override_empty_tree"}
+ALLOWED_CAPABILITIES = {"clear_composition", "override_empty_tree", "toggle_mode", "transform_text"}
 ALLOWED_HOOK_POINTS = {
     "key", "translate", "filter", "commit", "idle",
     "on_key", "on_translate", "on_filter", "on_commit", "on_idle",
@@ -122,7 +122,7 @@ IGNORED = {".DS_Store", "__MACOSX"}
 # 不能用作插件 id：全拼是 Nova 自己的输入方式。
 RESERVED_IDS = {"quanpin"}
 AUX_COVERAGE = 0.99
-NOVA_VERSION = "1.0.6"
+NOVA_VERSION = "1.0.6.3"
 
 
 class Manifest(dict):

@@ -17,6 +17,11 @@
 --   nova.layout(ctx), nova.sp_to_zrm(str, layout_id), nova.sp_initial(ch, layout_id), nova.sp_keys(layout_id)
 --   nova.commit_text(text)（只在 on_key / on_idle 中生效，其他回调里返回 false）
 --   nova.clear_composition(ctx)（需在 manifest.yaml 声明 capabilities: clear_composition）
+--   nova.set_option(ctx, name, bool)（需 capabilities: toggle_mode，仅限 on_key，白名单 full_shape/ascii_mode/ascii_punct）
+--   nova.refresh(ctx)（需 capabilities: toggle_mode 或 transform_text，仅限 on_key，重算当前输入）
+--   nova.set_output(ctx, config)（需 capabilities: transform_text，仅限 on_key / on_filter；config 为
+--     s2t/s2tw/s2twp/s2hk.json 或 ""）：设会话属性 nova_output。转换只发生在上屏（librime FormatText）
+--     和前端显示，候选、词块树、学词一律不变；设它的插件不在了（卸载、关闭、出错被禁用）时宿主自动清掉。
 --   nova.request_idle(ctx, delay_ms), nova.is_idle(ctx)
 --   nova.set_alt_gate({ auto_show = bool, idle_ms = number }), nova.alt_gate_allow(ctx)（多插件保守合并）
 --   nova.services.{ register(name, val), unregister(name), get(name) }（通用插件间服务注册表）
@@ -832,6 +837,23 @@ local function do_lookup(code, limit)
     return out
 end
 
+local TOGGLEABLE_OPTIONS = { full_shape = true, ascii_mode = true, ascii_punct = true }
+local ALLOWED_OUTPUT = { ["s2t.json"] = true, ["s2tw.json"] = true, ["s2twp.json"] = true, ["s2hk.json"] = true }
+
+-- nova_output 只认设它的插件：那个插件不在了（卸载、关闭、出错被本代禁用、没有 transform_text）就清掉，
+-- 免得留下关不掉的繁体输出。
+local function check_output_owner(ctx)
+    if not ctx or not ctx.get_property or not ctx.set_property then return end
+    local output = ctx:get_property("nova_output") or ""
+    local owner = ctx:get_property("nova_output_owner") or ""
+    if output == "" and owner == "" then return end
+    for _, p in ipairs(plugins) do
+        if p.id == owner and not p.disabled and p.capabilities and p.capabilities.transform_text then return end
+    end
+    ctx:set_property("nova_output", "")
+    ctx:set_property("nova_output_owner", "")
+end
+
 local function make_nova_api(plugin)
     local id, dir = plugin.id, plugin.dir
 
@@ -1003,6 +1025,47 @@ local function make_nova_api(plugin)
                 return false
             end
             active_engine:commit_text(text)
+            return true
+        end,
+        set_option = function(ctx, name, value)
+            if not (plugin.capabilities and plugin.capabilities.toggle_mode) then
+                error("capability 'toggle_mode' required in manifest.yaml", 2)
+            end
+            if active_hook_name ~= "on_key" then return false end
+            if type(name) ~= "string" or not TOGGLEABLE_OPTIONS[name] or type(value) ~= "boolean" then
+                return false
+            end
+            local c = unwrap_ctx(ctx)
+            if not c or not c.set_option then return false end
+            c:set_option(name, value)
+            return true
+        end,
+        refresh = function(ctx)
+            local caps = plugin.capabilities
+            if not (caps and (caps.toggle_mode or caps.transform_text)) then
+                error("capability 'toggle_mode' or 'transform_text' required in manifest.yaml", 2)
+            end
+            if active_hook_name ~= "on_key" then return false end
+            local c = unwrap_ctx(ctx)
+            if not c or not c.refresh_non_confirmed_composition then return false end
+            if c.is_composing and c:is_composing() then
+                c:refresh_non_confirmed_composition()
+                return true
+            end
+            return false
+        end,
+        set_output = function(ctx, config)
+            if not (plugin.capabilities and plugin.capabilities.transform_text) then
+                error("capability 'transform_text' required in manifest.yaml", 2)
+            end
+            if active_hook_name ~= "on_key" and active_hook_name ~= "on_filter" then return false end
+            if config == nil or config == false then config = "" end
+            if type(config) ~= "string" or (config ~= "" and not ALLOWED_OUTPUT[config]) then return false end
+            local c = unwrap_ctx(ctx)
+            if not c or not c.get_property or not c.set_property then return false end
+            if (c:get_property("nova_output") or "") ~= config then c:set_property("nova_output", config) end
+            local owner = config == "" and "" or id
+            if (c:get_property("nova_output_owner") or "") ~= owner then c:set_property("nova_output_owner", owner) end
             return true
         end,
         clear_composition = function(ctx)
@@ -1403,6 +1466,7 @@ end
 function processor.func(key, env)
     local ctx = env.engine.context
     M.sync(ctx)
+    check_output_owner(ctx)
 
     -- 处理前端停顿计时器触发的 F20 刷新（nova_idle_fired == "1"）。
     if key.keycode == REFRESH_KEY and ctx.get_property and (ctx:get_property("nova_idle_fired") or "") == "1" then
@@ -1487,6 +1551,7 @@ end
 function filter.func(translation, env)
     local ctx = env.engine.context
     M.sync(ctx)
+    check_output_owner(ctx)
     local has_filter = false
     for _, p in ipairs(plugins) do
         if not p.disabled and type(p.hooks.on_filter) == "function" then

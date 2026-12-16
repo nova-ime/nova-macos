@@ -1,5 +1,5 @@
 diff --git a/src/rime/commit_history.cc b/src/rime/commit_history.cc
-index 622ceeb..70160df 100644
+index 622ceebd..70160dfa 100644
 --- a/src/rime/commit_history.cc
 +++ b/src/rime/commit_history.cc
 @@ -30,6 +30,16 @@ void CommitHistory::Push(const KeyEvent& key_event) {
@@ -35,7 +35,7 @@ index 622ceeb..70160df 100644
  }
  
 diff --git a/src/rime/commit_history.h b/src/rime/commit_history.h
-index 03b0714..7aa2e19 100644
+index 03b0714c..7aa2e197 100644
 --- a/src/rime/commit_history.h
 +++ b/src/rime/commit_history.h
 @@ -7,6 +7,7 @@
@@ -58,7 +58,7 @@ index 03b0714..7aa2e19 100644
    string latest_text() const { return empty() ? string() : back().text; }
  };
 diff --git a/src/rime/composition.cc b/src/rime/composition.cc
-index 63820ff..2c7089c 100644
+index 63820ffd..2c7089c3 100644
 --- a/src/rime/composition.cc
 +++ b/src/rime/composition.cc
 @@ -24,6 +24,18 @@ bool Composition::HasFinishedComposition() const {
@@ -146,7 +146,7 @@ index 63820ff..2c7089c 100644
    return result;
  }
 diff --git a/src/rime/composition.h b/src/rime/composition.h
-index 428f19e..9c1888d 100644
+index 428f19ee..9c1888dd 100644
 --- a/src/rime/composition.h
 +++ b/src/rime/composition.h
 @@ -7,6 +7,7 @@
@@ -176,7 +176,7 @@ index 428f19e..9c1888d 100644
    RIME_DLL string GetDebugText() const;
    // Returns text of the last segment before the given position.
 diff --git a/src/rime/context.cc b/src/rime/context.cc
-index ec840a3..d990c4c 100644
+index ec840a3e..d990c4c8 100644
 --- a/src/rime/context.cc
 +++ b/src/rime/context.cc
 @@ -15,9 +15,64 @@ namespace rime {
@@ -295,7 +295,7 @@ index ec840a3..d990c4c 100644
    caret_pos_ = 0;
    composition_.clear();
 diff --git a/src/rime/context.h b/src/rime/context.h
-index d526130..780d9f8 100644
+index d5261300..780d9f8c 100644
 --- a/src/rime/context.h
 +++ b/src/rime/context.h
 @@ -32,6 +32,8 @@ class RIME_DLL Context {
@@ -308,10 +308,89 @@ index d526130..780d9f8 100644
    bool HasMenu() const;
    an<Candidate> GetSelectedCandidate() const;
 diff --git a/src/rime/engine.cc b/src/rime/engine.cc
-index 4a54f64..120f8cc 100644
+index 4a54f64c..6061c8f5 100644
 --- a/src/rime/engine.cc
 +++ b/src/rime/engine.cc
-@@ -242,6 +242,11 @@ void ConcreteEngine::FormatText(string* text) {
+@@ -5,6 +5,12 @@
+ // 2011-04-24 GONG Chen <chen.sst@gmail.com>
+ //
+ #include <cctype>
++#include <map>
++#include <mutex>
++#include <opencc/Config.hpp>
++#include <opencc/Converter.hpp>
++#include <rime/deployer.h>
++#include <rime/service.h>
+ #include <rime/common.h>
+ #include <rime/composition.h>
+ #include <rime/context.h>
+@@ -22,6 +28,9 @@
+ #include <rime/ticket.h>
+ #include <rime/translation.h>
+ #include <rime/translator.h>
++#include <rime_api.h>
++#include <cstdlib>
++#include <cstring>
+ 
+ namespace rime {
+ 
+@@ -232,7 +241,55 @@ void ConcreteEngine::TranslateSegments(Segmentation* segments) {
+   }
+ }
+ 
++namespace {
++
++// Nova：繁体输出。会话属性 nova_output 是白名单里的 OpenCC 配置名时，上屏文字在这里转换。
++// 两条上屏路（CommitText / OnCommit）都经过 FormatText，而学词、个人记忆在 commit_notifier 里读的是
++// 上下文里的原文，所以内部状态（nova_tree、整句、学词）始终是简体，只有发给 App 的文字是繁体。
++// 配置文件先找用户目录 opencc/，再找共享目录 opencc/（和 simplifier 一样）。
++an<opencc::Converter> NovaOutputConverter(const string& name) {
++  static const char* kAllowed[] = {"s2t.json", "s2tw.json", "s2twp.json", "s2hk.json"};
++  bool allowed = false;
++  for (const char* a : kAllowed) allowed = allowed || name == a;
++  if (!allowed) return nullptr;
++  static std::mutex mu;
++  static std::map<string, an<opencc::Converter>> cache;
++  std::lock_guard<std::mutex> lock(mu);
++  auto it = cache.find(name);
++  if (it != cache.end()) return it->second;
++  path user_path = Service::instance().deployer().user_data_dir;
++  path shared_path = Service::instance().deployer().shared_data_dir;
++  (user_path /= "opencc") /= name;
++  (shared_path /= "opencc") /= name;
++  path config_path = exists(user_path) ? user_path : shared_path;
++  an<opencc::Converter> converter;
++  try {
++    opencc::Config config;
++    converter = config.NewFromFile(config_path.u8string());
++  } catch (...) {
++    LOG(ERROR) << "nova_output: cannot load opencc config " << config_path;
++  }
++  cache[name] = converter;
++  return converter;
++}
++
++string NovaOutputApply(const string& config, const string& text) {
++  if (config.empty() || text.empty()) return text;
++  auto converter = NovaOutputConverter(config);
++  if (!converter) return text;
++  try {
++    return converter->Convert(text);
++  } catch (...) {
++    LOG(ERROR) << "nova_output: conversion failed";
++    return text;
++  }
++}
++
++}  // namespace
++
+ void ConcreteEngine::FormatText(string* text) {
++  if (context_ && !text->empty())
++    *text = NovaOutputApply(context_->get_property("nova_output"), *text);
+   if (formatters_.empty())
+     return;
+   DLOG(INFO) << "applying formatters.";
+@@ -242,6 +299,11 @@ void ConcreteEngine::FormatText(string* text) {
  }
  
  void ConcreteEngine::CommitText(string text) {
@@ -323,7 +402,7 @@ index 4a54f64..120f8cc 100644
    context_->commit_history().Push(CommitRecord{"raw", text});
    FormatText(&text);
    DLOG(INFO) << "committing text: " << text;
-@@ -249,7 +254,12 @@ void ConcreteEngine::CommitText(string text) {
+@@ -249,7 +311,12 @@ void ConcreteEngine::CommitText(string text) {
  }
  
  void ConcreteEngine::OnCommit(Context* ctx) {
@@ -337,3 +416,40 @@ index 4a54f64..120f8cc 100644
    string text = ctx->GetCommitText();
    FormatText(&text);
    DLOG(INFO) << "committing composition: " << text;
+@@ -395,3 +462,16 @@ void ConcreteEngine::InitializeOptions() {
+ }
+ 
+ }  // namespace rime
++
++char* RimeNovaOutputConvert(const char* config, const char* text) {
++  if (!text) return nullptr;
++  const std::string out = rime::NovaOutputApply(config ? config : "", text);
++  char* buffer = static_cast<char*>(std::malloc(out.size() + 1));
++  if (!buffer) return nullptr;
++  std::memcpy(buffer, out.c_str(), out.size() + 1);
++  return buffer;
++}
++
++void RimeNovaOutputFree(char* text) {
++  std::free(text);
++}
+diff --git a/src/rime_api.h b/src/rime_api.h
+index 2fccde0f..2f7f956d 100644
+--- a/src/rime_api.h
++++ b/src/rime_api.h
+@@ -513,6 +513,15 @@ typedef struct RIME_FLAVORED(rime_api_t) {
+  */
+ RIME_API RIME_FLAVORED(RimeApi) * RIME_FLAVORED(rime_get_api)(void);
+ 
++/*!
++ *  Nova：繁体输出。按 OpenCC 配置（白名单 s2t.json / s2tw.json / s2twp.json / s2hk.json）
++ *  转换一段 UTF-8 文字，给前端显示候选、词块树、预编辑和前端自己发的上屏用（引擎上屏已在
++ *  FormatText 里按会话属性 nova_output 转换）。config 为空、不在白名单或加载失败时返回原文的副本。
++ *  返回值用 RimeNovaOutputFree 释放；text 为 NULL 时返回 NULL。
++ */
++RIME_API char* RimeNovaOutputConvert(const char* config, const char* text);
++RIME_API void RimeNovaOutputFree(char* text);
++
+ //! Clients should test if an api function is available in the current version
+ //! before calling it.
+ #define RIME_API_AVAILABLE(api, func) \

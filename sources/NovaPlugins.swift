@@ -286,7 +286,7 @@ struct NovaPluginCheck {
     "model": ["arch", "role", "tokenizer", "context", "tau", "repick_tau", "reranker_weight", "eval", "charmap", "rare"],
     "punct": [],
   ]
-  static let allowedCapabilities: Set<String> = ["clear_composition", "override_empty_tree"]
+  static let allowedCapabilities: Set<String> = ["clear_composition", "override_empty_tree", "toggle_mode", "transform_text"]
   static let allowedHookPoints: Set<String> = [
     "key", "translate", "filter", "commit", "idle",
     "on_key", "on_translate", "on_filter", "on_commit", "on_idle",
@@ -342,7 +342,7 @@ struct NovaPluginCheck {
   /// 可选 README.md 上限：256 KB。
   static let readmeMaxBytes = 256 * 1024
   /// 默认版本号（与 novaplugin.py 的 NOVA_VERSION、NovaPlugins.h 的 kNovaVersion 保持一致）。
-  static let novaVersion = "1.0.6"
+  static let novaVersion = "1.0.6.3"
   /// 打包工具顺手带进来的，忽略。
   static let ignored: Set<String> = [".DS_Store", "__MACOSX"]
   /// 不能用作插件 id：全拼是 Nova 自己的输入方式。

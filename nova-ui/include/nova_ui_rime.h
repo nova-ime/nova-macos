@@ -38,6 +38,10 @@ int nova_ui_rime_turn_page(void* api, uintptr_t session, int up);
 /* 点普通候选列表里的一项（当前页，从 0 起）。 */
 int nova_ui_rime_select_candidate(void* api, uintptr_t session, int index);
 
+/* 繁体输出：会话属性 nova_output 是 OpenCC 配置名时，把 text 转换后返回（malloc，调用方 free）；
+ * 没设 nova_output 时返回 text 的副本。给前端自己发的上屏、行内预编辑用。text 为 NULL 时返回 NULL。 */
+char* nova_ui_rime_output(void* api, uintptr_t session, const char* text);
+
 #ifdef __cplusplus
 }
 #endif
