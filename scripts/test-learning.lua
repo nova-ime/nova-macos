@@ -440,23 +440,23 @@ local function run()
         files(nil, nil, "3a")
     end
 
-    -- 3b. 右邻块只有 1 个音节：同样什么都不留。
+    -- 3b. 整段 2 个单音节块且 1 块选过：按规则 3a 整段学成词，不记 nova_bounds（规则 1）。
     do
         fresh()
         local ctx = start("like", { tree = tree(block("1a0", 0, 2, "li", "立"), block("0a0", 2, 4, "ke", "刻")) })
         librime_commit(ctx, "立刻")
-        expect({}, "3b 单字 + 右邻 1 音节")
-        files(nil, nil, "3b")
+        expect({ learnt("like", "立刻") }, "3b 整段 2 单字且 1 块选过")
+        files(nil, row("like", "立刻"), "3b")
     end
 
-    -- 4. 相邻两块都选过、含单音节块：拼成一段记成学到的词（规则 3），不记 nova_bounds（规则 1）。
+    -- 4. 相邻两块都选过、含单音节块，且右侧紧邻未选单字：按规则 3a/3b 吸纳未选末字拼成整词，不记 nova_bounds（规则 1）。
     do
         fresh()
         local ctx = start("likeuo", { tree = tree(block("1a0", 0, 2, "li", "李"), block("1a0", 2, 4, "ke", "克"),
                                                  block("0a0", 4, 6, "uo", "说")) })
         librime_commit(ctx, "李克说")
-        expect({ learnt("like", "李克") }, "4 相邻选过的单字拼成一段")
-        files(nil, row("like", "李克"), "4")
+        expect({ learnt("likeuo", "李克说") }, "4 单字造词链右吸未选末字")
+        files(nil, row("likeuo", "李克说"), "4")
     end
 
     -- 4b. 相邻选过的块全是 2 个音节以上：各记各的，不拼（规则 3）。
@@ -815,16 +815,16 @@ local function run()
 
     -- 9j. 菜单里找不到、照树学词时存储写入出错：打 log.error，照常 commit_text（规则 7）。
     do
-        fresh({ fails = { ["learned.put like 李克"] = true } })
-        local _, env = start("likeuo", {
-            tree = tree(block("1a0", 0, 2, "li", "李"), block("1a0", 2, 4, "ke", "克"),
-                        block("0fa0", 4, 6, "uo", "说", { { "李克说", 6, 0 } })),
-            cands = { { "立刻说", 0, 6 } }, cursor = 6 })
+        fresh({ fails = { ["learned.put gvdh 归档"] = true } })
+        local _, env = start("gvdhannq", {
+            tree = tree(block("1a0", 0, 4, "gvdh", "归档"),
+                        block("0fa0", 4, 8, "annq", "按钮", { { "归档按钮", 8, 0 } })),
+            cands = { { "柜当按钮", 0, 8 } }, cursor = 8 })
         local ok, err = pcall(digit, env, 1)
         check(ok, "9j 错误不抛出去：" .. tostring(err))
-        expect({ learnt("likeuo", "李克说"), "learned.put like 李克", "log.error nova_tree_keys: learned.put like 李克 出错",
-                 "commit_text 李克说", "ctx:clear" }, "9j 照树学词出错照常上屏")
-        files(nil, row("likeuo", "李克说"), "9j")
+        expect({ learnt("gvdhannq", "归档按钮"), "learned.put gvdh 归档", "log.error nova_tree_keys: learned.put gvdh 归档 出错",
+                 "commit_text 归档按钮", "ctx:clear" }, "9j 照树学词出错照常上屏")
+        files(nil, row("gvdhannq", "归档按钮"), "9j")
     end
 
     -- 9k. 菜单里找不到、learn_bounds 出错：打 log.error，照常 commit_text（规则 7）。

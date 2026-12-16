@@ -919,13 +919,31 @@ local function delete_word(env, seg, blocks, focus)
     ctx:refresh_non_confirmed_composition()
 end
 
--- 翻焦点块的备选。页码带着光标和输入，换了位置就回到第一页；页数上限由 nova_sentences 收住。
+-- 焦点块当前总页数：从 nova_tree 焦点行 flags 里的 p<cur>/<total> 读；有焦点行但无 p 标记时表示只有 1 页。
+local function focused_total_pages(ctx)
+    local tree = ctx:get_property("nova_tree") or ""
+    for line in tree:gmatch("[^\n]+") do
+        local flags = line:match("^([^\t]+)")
+        if flags and flags:find("f", 1, true) then
+            local total = flags:match("p%d+/(%d+)")
+            return tonumber(total) or 1
+        end
+    end
+    return nil
+end
+
+-- 翻焦点块的备选。页码带着光标和输入，换了位置就回到第一页；钳制在 [0, total-1]，避免尾页多按一次后回翻不动。
 local function turn_page(ctx, step)
     local cursor = cursor_of(ctx)
     local signature = cursor .. ":" .. ctx.input
     local page, saved = (ctx:get_property("nova_alt_page") or ""):match("^(%d+):(.*)$")
-    page = saved == signature and tonumber(page) or 0
-    ctx:set_property("nova_alt_page", math.max(0, page + step) .. ":" .. signature)
+    local had = saved == signature
+    page = had and tonumber(page) or 0
+    local next_page = math.max(0, page + step)
+    local total = focused_total_pages(ctx)
+    if total then next_page = math.min(next_page, math.max(0, total - 1)) end
+    if had and next_page == page then return end
+    ctx:set_property("nova_alt_page", next_page .. ":" .. signature)
     ctx:refresh_non_confirmed_composition()
 end
 

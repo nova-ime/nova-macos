@@ -195,6 +195,48 @@ int main(int argc, char** argv) {
              dump(t3a) + " cursor=" + prop("nova_cursor"));
     }
   }
+  // 6. 单字翻页按需全量深查：qi 可翻到「琪」（第 38）、yu 可翻到「昱」（第 52），不再被 PAGE_LIMIT=36 / QUERY_LIMIT=120 截断。
+  for (auto [code, target] : std::vector<std::pair<const char*, const char*>>{{"qi", "琪"}, {"yu", "昱"}}) {
+    api->clear_composition(sid); api->set_property(sid, "nova_lm_reset", "1");
+    for (const char* s = code; *s; ++s) key((unsigned char)*s);
+    key('=');  // 翻页聚焦单字块
+    std::string fa = prop("nova_focus_alts"), ln;
+    std::istringstream fas(fa);
+    int total = 0, pos = -1;
+    while (std::getline(fas, ln)) {
+      if (ln.empty()) continue;
+      ++total;
+      auto p1 = ln.find(':'), p2 = ln.find(':', p1 + 1);
+      if (p2 != std::string::npos && ln.substr(p2 + 1) == target && pos < 0) pos = total;
+    }
+    expect((std::string("deep_single_char_") + code).c_str(),
+           pos > 0 && total > 120,
+           std::string("target=") + target + " pos=" + std::to_string(pos) + " total=" + std::to_string(total));
+  }
+  // 7. 翻页越界钳制：翻到最后一页后多按 2 次下一页，再按 1 次上一页必须立刻回到倒数第 2 页。
+  api->clear_composition(sid); api->set_property(sid, "nova_lm_reset", "1");
+  for (const char* s = "hfhkuvpy"; *s; ++s) key((unsigned char)*s);
+  key(0xff09);  // 聚焦第一块「很好」（页数较少，方便翻到尾页）
+  {
+    auto t0 = tree();
+    int total_pages = 0;
+    if (!t0.empty()) {
+      auto p = t0[0].flags.find("p1/");
+      if (p != std::string::npos) total_pages = std::atoi(t0[0].flags.c_str() + p + 3);
+    }
+    expect("page_clamp_has_multi_pages", total_pages >= 2, t0.empty() ? "empty" : t0[0].flags);
+    for (int i = 0; i < total_pages + 2; ++i) key(0xff56);  // 翻到底再多按 2 次 Page_Down
+    auto t_end = tree();
+    std::string want_end = "p" + std::to_string(total_pages) + "/" + std::to_string(total_pages);
+    expect("page_clamp_at_last", !t_end.empty() && t_end[0].flags.find(want_end) != std::string::npos,
+           t_end.empty() ? "empty" : t_end[0].flags);
+    key(0xff55);  // 按 1 次 Page_Up，必须立刻回到 total_pages - 1
+    auto t_back = tree();
+    std::string want_back = "p" + std::to_string(total_pages - 1) + "/" + std::to_string(total_pages);
+    expect("page_clamp_prev_moves_immediately",
+           !t_back.empty() && t_back[0].flags.find(want_back) != std::string::npos,
+           t_back.empty() ? "empty" : t_back[0].flags);
+  }
   api->destroy_session(sid); api->finalize();
   if (failures) { std::printf("FAILED %d\n", failures); return 1; }
   std::printf("ALL focus-advance checks PASSED\n");

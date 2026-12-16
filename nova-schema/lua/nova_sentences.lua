@@ -281,6 +281,8 @@ end
 -- 联想补全（completion）只在码到输入框末尾时出现，字数也和音节数对不上，组句时不要。
 local QUERY_LIMIT = 120  -- 用到的最深处是翻页 PAGE_LIMIT * 3 = 108；150 句实测与 300 输出一致
 local RAW_LIMIT = 600
+local DEEP_CHAR_LIMIT = 3000  -- 单字翻页按需全量深查的防御性上限（覆盖所有音节含多辅助码条目）
+local DEEP_CACHE_LIMIT = 64
 
 -- { {text, end, quality, 序号, nil, 是否联想补全}, ... }，序号从 1 数，整句候选也占一个。
 local function query_all(env, key)
@@ -329,6 +331,35 @@ local function raw_words(env, key)
     env.raw[key] = raw
     env.raw_size = env.raw_size + 1
     return raw
+end
+
+-- 单音节翻页专用：按需从翻译器拉全该音节的精确单字（去重、遇到 completion 即停），
+-- 不受 QUERY_LIMIT 截断，也不影响平时整句解码用的 raw_words 缓存。
+local function all_single_chars(env, key)
+    if not env.deep_chars then env.deep_chars, env.deep_chars_size = {}, 0 end
+    local cached = env.deep_chars[key]
+    if cached then return cached end
+    local list, dup = {}, {}
+    local seg = Segment(0, #key)
+    seg.tags = Set { "abc" }
+    local translation = env.translator:query(key, seg)
+    if translation then
+        local nxt, this = translation:iter()
+        local seen = 0
+        while seen < DEEP_CHAR_LIMIT do
+            local cand = nxt(this)
+            if not cand or cand.type == "completion" then break end
+            seen = seen + 1
+            if cand.type ~= "sentence" and cand._end == #key and utf8.len(cand.text) == 1 and not dup[cand.text] then
+                dup[cand.text] = true
+                list[#list + 1] = cand.text
+            end
+        end
+    end
+    if env.deep_chars_size >= DEEP_CACHE_LIMIT then env.deep_chars, env.deep_chars_size = {}, 0 end
+    env.deep_chars[key] = list
+    env.deep_chars_size = env.deep_chars_size + 1
+    return list
 end
 
 -- 当前输入框长度下的 quality。
@@ -1202,28 +1233,39 @@ local function alternatives(env, tokens, offsets, block, cursor_syllable)
     return result
 end
 
--- key 这段编码下长度为 want 的词，按翻译器的顺序，最多 limit 个。翻页时用，比 words_from 深。
--- 模糊变体的词跨变体按折后 quality 排序后接在精确音后面，同文字去重。
+local PAGE_LIMIT = 36  -- 翻页时多字词备选上限（单字翻页走 all_single_chars 不截断）
+local WHOLE_CHAR_RESERVE = MAX_ALTS * 2  -- 块尾整块聚焦翻页时至少给首音节单字留两页空间
+
+-- key 这段编码下长度为 want 的词，按翻译器的顺序，最多 limit 个（want == 1 且 limit 为 nil 时拉全量单字）。
+-- 翻页时用，比 words_from 深。模糊变体的词跨变体按折后 quality 排序后接在精确音后面，同文字去重。
 local function span_words(env, key, want, limit)
     local words, seen = {}, {}
-    for _, word in ipairs(raw_words(env, key).list) do
-        if #words >= limit or word[4] > limit * 3 then break end
-        if word[2] == #key and utf8.len(word[1]) == want and not seen[word[1]] then
-            seen[word[1]] = true
-            words[#words + 1] = word[1]
+    if want == 1 and not limit then
+        for _, text in ipairs(all_single_chars(env, key)) do
+            seen[text] = true
+            words[#words + 1] = text
+        end
+    else
+        for _, word in ipairs(raw_words(env, key).list) do
+            if #words >= limit or word[4] > limit * 3 then break end
+            if word[2] == #key and utf8.len(word[1]) == want and not seen[word[1]] then
+                seen[word[1]] = true
+                words[#words + 1] = word[1]
+            end
         end
     end
     local variants = span_variants_for_key(env, key)
-    if variants and #words < limit then
+    if variants and (not limit or #words < limit) then
         local length = #env.engine.context.input
-        local per_cap = math.min(limit, 12)
+        local eff_limit = limit or PAGE_LIMIT
+        local per_cap = math.min(eff_limit, 12)
         local pool, pseen = {}, {}
         for vi = 2, #variants do
             local variant = variants[vi]
             local vraw = raw_words(env, variant.key)
             local per_var = 0
             for _, word in ipairs(vraw.list) do
-                if per_var >= per_cap or word[4] > limit * 3 then break end
+                if per_var >= per_cap or word[4] > eff_limit * 3 then break end
                 if word[2] == #variant.key and utf8.len(word[1]) == want and not seen[word[1]] then
                     local quality = fuzzy_quality(vraw, word, length, variant.cost)
                     if quality > 0 then
@@ -1245,7 +1287,7 @@ local function span_words(env, key, want, limit)
             return a[3] < b[3]
         end)
         for _, item in ipairs(pool) do
-            if #words >= limit then break end
+            if limit and #words >= limit then break end
             if not seen[item[1]] then
                 seen[item[1]] = true
                 words[#words + 1] = item[1]
@@ -1267,9 +1309,6 @@ local function span_words(env, key, want, limit)
     end
     return words
 end
-
-local PAGE_LIMIT = 36  -- 翻页时最多列多少个备选
-local WHOLE_CHAR_RESERVE = MAX_ALTS * 2  -- 块尾整块聚焦翻页时至少给首音节单字留两页空间
 
 -- 焦点块的全部备选。光标在块中间（选中了一个字）时第一页先列这个字的单字，再列同长度、别的长度的词，
 -- 后面接更多的单字和同长度词；光标在块末尾（Tab、点击、翻候选列落在这里，选中的是整块）时整词在前，
@@ -1296,8 +1335,7 @@ local function all_alternatives(env, tokens, offsets, block, cursor_syllable, wh
         local current = char_sub(block.text, k - block.first + 1, k - block.first + 1)
         local allow_current = k < block.last
         local from, to = offsets[k], offsets[k] + #tokens[k]
-        for _, text in ipairs(span_words(env, tokens[k], 1, PAGE_LIMIT)) do
-            if #result >= PAGE_LIMIT then break end
+        for _, text in ipairs(span_words(env, tokens[k], 1)) do
             if (allow_current or text ~= current) and text ~= block.text then
                 local id = text .. ":" .. from
                 if not seen[id] then
@@ -1307,19 +1345,22 @@ local function all_alternatives(env, tokens, offsets, block, cursor_syllable, wh
             end
         end
         if allow_current and current ~= "" and not seen[current .. ":" .. from] then
-            local item = { text = current, from = from, to = to }
             seen[current .. ":" .. from] = true
-            if #result >= PAGE_LIMIT then result[PAGE_LIMIT] = item else result[#result + 1] = item end
+            result[#result + 1] = { text = current, from = from, to = to }
         end
     end
-    local same_len = span_words(env, table.concat(tokens, "", block.first, block.last), length, PAGE_LIMIT)
-    if not whole then
+    local same_limit = nil
+    if length > 1 then same_limit = PAGE_LIMIT end
+    local same_len = span_words(env, table.concat(tokens, "", block.first, block.last), length, same_limit)
+    if length == 1 then
+        more(block.last, nil, same_len, math.huge)
+    elseif not whole then
         more_chars(cursor_syllable)
-        more(block.last, nil, same_len)
+        more(block.last, nil, same_len, #result + PAGE_LIMIT)
     else
-        more(block.last, nil, same_len, length > 1 and (PAGE_LIMIT - WHOLE_CHAR_RESERVE) or PAGE_LIMIT)
+        more(block.last, nil, same_len, PAGE_LIMIT - WHOLE_CHAR_RESERVE)
         more_chars(block.first)
-        more(block.last, nil, same_len)
+        more(block.last, nil, same_len, #result + PAGE_LIMIT)
     end
     return result
 end
@@ -1543,7 +1584,13 @@ local function serialize(env, blocks, tokens, offsets, focus, ages, cursor_sylla
                 env.engine.context:set_property("nova_focus_alts", table.concat(saved))
             end
             local pages = math.max(1, math.ceil(#all / MAX_ALTS))
-            local page = current and current > 0 and math.floor((current - 1) / MAX_ALTS) or math.min(page_of(env), pages - 1)
+            local raw_page = page_of(env)
+            local page = current and current > 0 and math.floor((current - 1) / MAX_ALTS) or math.min(raw_page, pages - 1)
+            if not (current and current > 0) and raw_page > pages - 1 then
+                local ctx = env.engine.context
+                local cursor = tonumber(ctx:get_property("nova_cursor") or "") or #ctx.input
+                ctx:set_property("nova_alt_page", page .. ":" .. cursor .. ":" .. ctx.input)
+            end
             alts = {}
             for j = page * MAX_ALTS + 1, math.min(#all, (page + 1) * MAX_ALTS) do
                 local alt = all[j]
@@ -2092,6 +2139,7 @@ local function init(env)
     env.translator = Component.Translator(env.engine, "", "script_translator@translator")
     env.cache, env.cache_size, env.weights, env.decoded = {}, 0, {}, {}
     env.raw, env.raw_size = {}, 0
+    env.deep_chars, env.deep_chars_size = {}, 0
     env.orig, env.aux_chars = {}, {}  -- 学到的词用：原首选、辅助码筛出的字，都跟着 raw 清
     env.learned_gen = learned.generation() .. "/" .. learned_apps.generation() .. "/"
     env.learned_app = ""
@@ -2101,6 +2149,7 @@ local function init(env)
     local function clear_caches()
         env.cache, env.cache_size, env.weights, env.decoded = {}, 0, {}, {}
         env.raw, env.raw_size = {}, 0
+        env.deep_chars, env.deep_chars_size = {}, 0
         env.orig, env.aux_chars = {}, {}
         env.valid, env.fixes = {}, {}
         -- 上屏或清空输入后执行一次完整回收，及时释放跨键晋升到老年代的 C++ Translation/Candidate 句柄，
@@ -2109,7 +2158,7 @@ local function init(env)
     end
     env.commit = env.engine.context.commit_notifier:connect(clear_caches)
     env.update = env.engine.context.update_notifier:connect(function(ctx)
-        if ctx.input == "" and (env.raw_size > 0 or env.cache_size > 0) then
+        if ctx.input == "" and (env.raw_size > 0 or env.cache_size > 0 or env.deep_chars_size > 0) then
             clear_caches()
         end
     end)
@@ -2179,6 +2228,7 @@ local function func(input, env)
         context:set_property("nova_flush", "")
         env.cache, env.cache_size, env.weights, env.decoded = {}, 0, {}, {}
         env.raw, env.raw_size = {}, 0
+        env.deep_chars, env.deep_chars_size = {}, 0
         env.orig, env.aux_chars = {}, {}
     end
     local first = true

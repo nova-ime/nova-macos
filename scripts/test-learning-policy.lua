@@ -121,17 +121,52 @@ eq(policy.decide(commit("gvdhannqfhzl", "归档按钮放在", { { 0, 12, "归档
 eq(policy.decide(commit("gvdh", "归档", { { 0, 4, "归档", "c" } }), state()),
     { guard(learn("gvdh", "归档")) }, "2d 2 个音节没有邻块：只写词")
 
--- 3. 单独一个单音节的选过的块（两边都不是选过的块）：不学，也不记边界（规则 1、3）。
+-- 3. 含多音节块的句子里单独一个单音节选块：不学，也不记边界（规则 1、3）。
+--    整段 2–4 音节全是单音节块（无 typo/kept）且至少 1 块选过时，按规则 3a 整段学成词。
 eq(policy.decide(commit("lqannq", "刘按钮", { { 0, 2, "刘", "c" }, { 2, 6, "按钮" } }), state()), {}, "3a 单字 + 右邻 2 音节")
-eq(policy.decide(commit("like", "立刻", { { 0, 2, "立", "c" }, { 2, 4, "刻" } }), state()), {}, "3b 单字 + 右邻 1 音节")
-eq(policy.decide(commit("likeuo", "李克说", { { 0, 2, "李" }, { 2, 4, "克", "c" }, { 4, 6, "说" } }), state()), {},
-    "3 单字在中间")
+eq(policy.decide(commit("like", "立刻", { { 0, 2, "立", "c" }, { 2, 4, "刻" } }), state()),
+    { guard(learn("like", "立刻")) }, "3b 整段 2 单字且 1 块选过：按 3a 整段学")
+eq(policy.decide(commit("likeuo", "李克说", { { 0, 2, "李" }, { 2, 4, "克", "c" }, { 4, 6, "说" } }), state()),
+    { guard(learn("likeuo", "李克说")) }, "3c 整段 3 单字且 1 块选过：按 3a 整段学")
+eq(policy.decide(commit("gvdhdeziti", "归档的字体",
+    { { 0, 4, "归档" }, { 4, 6, "的" }, { 6, 8, "字", "c" }, { 8, 10, "体" } }), state()), {},
+    "3d 含多音节块的长句只改 1 个单字：不吸纳周边单字")
 
--- 4. 相邻选过的块里有单音节块：整串拼成一个词（规则 3）。
+-- 4. 相邻选过的块里有单音节块：整串拼成一个词（规则 3）；逐字造词链按 3a/3b 局部吸纳未选单字。
 eq(policy.decide(commit("likeuo", "李克说", { { 0, 2, "李", "c" }, { 2, 4, "克", "c" }, { 4, 6, "说" } }), state()),
-    { guard(learn("like", "李克")) }, "4 单字拼成一段")
+    { guard(learn("likeuo", "李克说")) }, "4 单字造词链右吸未选末字")
 eq(policy.decide(commit("likeuo", "李克说", { { 0, 2, "李", "c" }, { 2, 4, "克", "c" }, { 4, 6, "说", "c" } }), state()),
     { guard(learn("likeuo", "李克说")) }, "4 三个单字")
+-- 规则 3a/3b 逐字造词与防污染回归（REPORT.md 正反用例）：
+eq(policy.decide(commit("walzua", "瓦雷莎", { { 0, 2, "瓦", "c" }, { 2, 4, "雷", "c" }, { 4, 6, "莎" } }), state()),
+    { guard(learn("walzua", "瓦雷莎")) }, "4r 末字已对无需选：完整学 瓦雷莎")
+eq(policy.decide(commit("woyaniua", "沃雅妮莎",
+    { { 0, 2, "沃" }, { 2, 4, "雅", "c" }, { 4, 6, "妮", "c" }, { 6, 8, "莎", "c" } }), state()),
+    { guard(learn("woyaniua", "沃雅妮莎")) }, "4r 首字已对无需选：完整学 沃雅妮莎")
+eq(policy.decide(commit("xyOikZdkC", "星超导",
+    { { 0, 3, "星", "a" }, { 3, 6, "超", "a" }, { 6, 9, "导", "a" } }), state()),
+    { guard(learn("xyikdk", "星超导")) }, "4r 全辅助码：完整学 星超导")
+eq(policy.decide(commit("xyikdk", "星超导",
+    { { 0, 2, "星", "c" }, { 2, 4, "超" }, { 4, 6, "导", "c" } }), state()),
+    { guard(learn("xyikdk", "星超导")) }, "4r 中间单字未选：完整学 星超导")
+eq(policy.decide(commit("aierda", "艾尔妲",
+    { { 0, 2, "艾" }, { 2, 4, "尔" }, { 4, 6, "妲", "a" } }), state()),
+    { guard(learn("aierda", "艾尔妲")) }, "4r 独立全单字 1 块辅助码：完整学 艾尔妲")
+eq(policy.decide(commit("woquwalzua", "我去瓦雷莎",
+    { { 0, 4, "我去" }, { 4, 6, "瓦", "c" }, { 6, 8, "雷", "c" }, { 8, 10, "莎" } }), state()),
+    { guard(learn("walzua", "瓦雷莎")) }, "4r 长句末尾新词右吸末字，不卷入前面多字块")
+eq(policy.decide(commit("woqulndewzen", "我去林德薇恩",
+    { { 0, 4, "我去" }, { 4, 6, "林", "c" }, { 6, 8, "德", "c" }, { 8, 10, "薇" }, { 10, 12, "恩", "c" } }), state()),
+    { guard(learn("lndewzen", "林德薇恩")) }, "4r 长句中跨中间单字桥接，不卷入前面多字块")
+eq(policy.decide(commit("ciuiwozlxrze", "此时我再选择",
+    { { 0, 4, "此时" }, { 4, 6, "我" }, { 6, 8, "再" }, { 8, 12, "选择", "c" } }), state()),
+    { guard(learn("xrze", "选择")) }, "4r 防污染：短句只改多字词，不学整句")
+eq(policy.decide(commit("xywzmzybbmhw", "行为没有变化",
+    { { 0, 4, "行为" }, { 4, 8, "没有" }, { 8, 12, "变化", "c" } }), state()),
+    { guard(learn("bmhw", "变化")) }, "4r 防污染：全多字块短句改 1 词，不学整句")
+eq(policy.decide(commit("gvdhdeannq", "归档的按钮",
+    { { 0, 4, "归档", "c" }, { 4, 6, "的" }, { 6, 10, "按钮", "c" } }), state()),
+    { guard(learn("gvdh", "归档"), learn("annq", "按钮")) }, "4r 防污染：两个多字选块中间夹单字，不桥接")
 eq(policy.decide(commit("gvdhlq", "归档刘", { { 0, 4, "归档", "c" }, { 4, 6, "刘", "c" } }), state()),
     { guard(learn("gvdhlq", "归档刘")) }, "4 2 个音节的块连着单字：也拼")
 eq(policy.decide(commit("gvdhannqfhzlgv", "归档按钮放在归",
@@ -340,8 +375,9 @@ do
     eq(asked, { "ubdk 首道" }, "9d 问学到的词一次")
     local resized = { { at = 2, prefix = "like" } }
     eq(policy.decide(alternative("like", "李克", "立刻", { { 0, 2, "李", "c" }, { 2, 4, "克" } }, resized), state("like 立刻")),
-        { guard(reject("like", "立刻")), guard(learn("like", "李克")), select("李克", { guard(put("li", "李", "ke", "克")) }) },
-        "9d 退回旧词、新词照学、边界跟 select 走（菜单里找不到时照树学）")
+        { guard(reject("like", "立刻")), guard(learn("like", "李克")),
+          select("李克", { guard(put("li", "李", "ke", "克")) }) },
+        "9d 退回旧词、新词照学、边界跟 select 走（菜单里找不到时照树学且不重复记整词）")
     -- 被换掉的是常用词：照样退回，新词照学。
     st, asked = state("like 立刻")
     eq(policy.decide(alternative("like", "李克", "立刻", { { 0, 4, "立刻" } }), st),
@@ -368,15 +404,16 @@ do
     eq(asked, {}, "9 简拼：不问")
 
     -- 菜单里找不到时照普通上屏学树（退回、学边界、学词各包 guard）。树对得上时会学到东西。
-    eq(policy.decide(alternative("like", "李克", nil, { { 0, 2, "李", "c" }, { 2, 4, "克" } }), state()),
-        { guard(learn("like", "李克")), select("李克", {}) }, "9g 菜单里找不到：选过的单字两边没有选过的块，不学")
+    eq(policy.decide(alternative("lqannq", "刘按钮", nil, { { 0, 2, "刘", "c" }, { 2, 6, "按钮" } }), state()),
+        { guard(learn("lqannq", "刘按钮")), select("刘按钮", {}) }, "9g 菜单里找不到：含多字块时单独选单字，树不学")
     eq(policy.decide(alternative("like", "李克", nil, { { 0, 2, "李" }, { 2, 4, "克" } }, resized), state()),
         { guard(learn("like", "李克")), select("李克", { guard(put("li", "李", "ke", "克")) }) }, "9k 菜单里找不到：边界包 guard")
     eq(policy.decide(alternative("likeuo", "李克说", nil, { { 0, 2, "李", "c" }, { 2, 4, "克", "c" }, { 4, 6, "说" } }), state()),
-        { guard(learn("likeuo", "李克说")), select("李克说", { guard(learn("like", "李克")) }) }, "9j 菜单里找不到：学词包 guard")
+        { guard(learn("likeuo", "李克说")), select("李克说", {}) }, "9j 菜单里找不到：外层已记整词，missing 不重复记")
     -- 换掉了原来显示的字（不是学到的词）：一次就记、select（阶段 3 是没到 2 次只学边界）。
     eq(policy.decide(alternative("like", "李克", "立刻", { { 0, 2, "李", "c" }, { 2, 4, "克" } }, resized), state()),
-        { guard(learn("like", "李克")), select("李克", { guard(put("li", "李", "ke", "克")) }) },
+        { guard(learn("like", "李克")),
+          select("李克", { guard(put("li", "李", "ke", "克")) }) },
         "9 换掉原字：一次就记")
 end
 

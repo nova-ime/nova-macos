@@ -8,7 +8,11 @@
 --   2. 只有用户明确选的才算选过：[ 留下的部分（kept）不学词，只学边界；空格上屏的两条特殊路径
 --      （event.chosen = false）整段文字本身不学，树上真有用户选过的块时照规则 3 学。
 --   3. 一串相邻的选过的块里含有单音节块时整串拼成一个词学（最多 6 个音节）；全是 2 个音节以上时各块各自学；
---      单独一个单音节的选过的块不学。排除条件（打错键、简拼、字数和音节数对不上）照整串算。
+--      单独一个单音节的选过的块在含多音节块的句子里不学。排除条件（打错键、简拼、字数和音节数对不上）照整串算。
+--      逐字造词补全（避免末字/首字已对无需选时断链，且绝不吸纳未选的多音节块）：
+--      a) 整段 2–4 个音节全是单音节块（无 typo/kept）且至少 1 块选过时，整段拼成一个词学；
+--      b) 含单音节选块的造词串，允许跨越中间 1 个未选单音节块合并；串内选过的块 ≥ 2 个时，
+--         若右侧紧邻未选单音节块（无 typo/kept 且合起来 ≤ 6 音节）则吸纳之，否则同理检查左侧。
 --   4. 学到的词记进 nova_learned（learn），选一次就记：记下这次的时间、清掉被退回的标记。不再写 librime 的用户词库，
 --      也没有「2 字换词要选满 2 次」（nova_words 不再读写）。排第几位不在这里定，由 nova_sentences 注入时现算。
 --   5. 退回在上屏时做：用户整块换掉的原字（块的 replaced，整段换备选的 replaced）是这段编码学到的词
@@ -84,6 +88,7 @@ local M = {}
 -- 全拼简拼的音节是「声母键 + 通配符」两个字符（nVhV），见 nova.schema.yaml 的 abbrev 规则和 nova_quanpin。
 local WILDCARD = "V"
 local LEARN_MAX = 6  -- 一次最多记几个音节，和 nova_learned 的 MAX_SYLLABLES 一致
+local SOLO_SINGLE_MAX = 4  -- 整段全单字独立造词的音节上限（仅需 1 块选过）
 local MAX_WORD_SYLLABLES = 6  -- 删词时盖住这块的词最长几个音节，和 nova_sentences 查词的最长词一致
 
 function M.code_of(input, from, to)
@@ -190,20 +195,38 @@ local function joined(event, i, j)
     return { code = code, text = text }
 end
 
+-- 可被单字造词链吸纳的未选单音节块：必须是 1 音节、非 typo、非 [ 留下的 kept。
+-- 绝不吸纳未选的多音节块，避免把普通短句黏成固定词。
+local function absorbable_single(block)
+    return block and not picked_block(block) and #block.code == 2 and not block.typo and not block.kept
+end
+
+-- blocks[i..j] 总音节数（用于边界吸纳长度判断）。
+local function span_syllables(blocks, i, j)
+    local n = 0
+    for k = i, j do n = n + (#blocks[k].code // 2) end
+    return n
+end
+
 -- 上屏时记住用户改过的块，下次同样的编码直接出（nova-windows#10）。改过的块是用户在树里选过字、
 -- 打过辅助码或 ] 并出来的块（[ 留下的不算，规则 2），连着的几块算一串。
--- 这段本身（2 个音节起）记成学到的词，别的句子里也能用上。邻块不记：选一个字带上旁边的字
+-- 这段本身（2 个音节起）记成学到的词，别的句子里也能用上。邻块不记：选一个字带上旁边的多字块
 -- 凑出来的常常不是词（数 + 吉）。选一次就记（规则 4）。
 -- 切分不在这里学（规则 1）：邻块不再记进 nova_bounds，没有邻块时也不再从中间拆成两半记。
 -- 一串里含有单音节块（逐字拼一个人名「李」「克」）时整串拼成一个词，最多 6 个音节；全是 2 个音节以上时
--- 各块各自记（「归档」「按钮」不记成「归档按钮」）；单独一个单音节块不记（规则 3）。
+-- 各块各自记（「归档」「按钮」不记成「归档按钮」）；单独一个单音节块在含多音节块的句子里不记（规则 3）。
+-- 逐字造词补全（规则 3a/3b）：
+--   3a. 整段 2–4 个音节全是单音节块（无 typo/kept）且至少 1 块选过时，整段拼成一个词（如「艾尔妲」「瓦雷莎」）；
+--   3b. 含单音节选块的串可跨中间 1 个未选单音节块（如「星*超导*」），选块 ≥ 2 时优先右吸 1 个未选单音节块，
+--       否则左吸 1 个未选单音节块（总音节 ≤ 6），避免末字/首字已对无需选时断链，也不把多字块卷进短句。
 -- 上屏时退回了原字的块照学（规则 5，阶段 4a 收尾：以前这次不学，拼成一个词的一串里有这样的块时整串不学）。
 -- 同一次上屏里同一个词只记一次。
 -- 和 learn_bounds 一样，上屏的文字和树对不上时什么都不记。
-local function learn_words(event)
+local function learn_words(event, skip_key)
     local list = {}
     if not event.input or not matches(event) then return list end
     local blocks, items, by_key, i = event.blocks, {}, {}, 1
+    if skip_key then by_key[skip_key] = true end
     local function add(code, text)
         local key = code .. "\t" .. text
         if not by_key[key] then
@@ -211,16 +234,59 @@ local function learn_words(event)
             items[#items + 1] = by_key[key]
         end
     end
+    -- 规则 3a：整段 2–4 个音节全为单音节块（无 typo/kept）且至少 1 块明确选过 → 整段作为新词。
+    if #blocks >= 2 and #blocks <= SOLO_SINGLE_MAX then
+        local all_single, any_picked = true, false
+        for _, block in ipairs(blocks) do
+            if #block.code ~= 2 or block.typo or block.kept then
+                all_single = false
+                break
+            end
+            if picked_block(block) then any_picked = true end
+        end
+        if all_single and any_picked then
+            local run = joined(event, 1, #blocks)
+            if run and #run.code >= 4 and #run.code <= SOLO_SINGLE_MAX * 2 then
+                add(run.code, run.text)
+            end
+            for _, item in ipairs(items) do list[#list + 1] = learn(item.code, item.text) end
+            return list
+        end
+    end
+    -- 规则 3 & 3b：逐串扫描，单字造词链局部吸纳未选单音节块，多音节块各学各的。
     while i <= #blocks do
         if picked_block(blocks[i]) then
             local j = i
-            while j < #blocks and picked_block(blocks[j + 1]) do j = j + 1 end
-            local run, single = joined(event, i, j), false
-            for k = i, j do
-                if #blocks[k].code == 2 then single = true end
+            local has_single = (#blocks[i].code == 2)
+            local picked_count = 1
+            while j < #blocks do
+                if picked_block(blocks[j + 1]) then
+                    j = j + 1
+                    picked_count = picked_count + 1
+                    if #blocks[j].code == 2 then has_single = true end
+                elseif j + 2 <= #blocks and absorbable_single(blocks[j + 1]) and picked_block(blocks[j + 2])
+                    and (has_single or #blocks[j + 2].code == 2) then
+                    -- 跨越中间 1 个未选单音节块（至少一侧含单音节选块，绝不桥接两个纯多音节块）。
+                    j = j + 2
+                    picked_count = picked_count + 1
+                    has_single = true
+                else
+                    break
+                end
             end
-            if run and single then
-                if j > i and #run.code <= LEARN_MAX * 2 then add(run.code, run.text) end
+            local lo, hi = i, j
+            if has_single and picked_count >= 2 then
+                if hi < #blocks and absorbable_single(blocks[hi + 1])
+                    and span_syllables(blocks, lo, hi + 1) <= LEARN_MAX then
+                    hi = hi + 1
+                elseif lo > 1 and absorbable_single(blocks[lo - 1])
+                    and span_syllables(blocks, lo - 1, hi) <= LEARN_MAX then
+                    lo = lo - 1
+                end
+            end
+            local run = joined(event, lo, hi)
+            if run and has_single then
+                if hi > lo and #run.code <= LEARN_MAX * 2 then add(run.code, run.text) end
             elseif run then
                 for k = i, j do
                     local block, count = blocks[k], #blocks[k].code // 2
@@ -229,7 +295,7 @@ local function learn_words(event)
                     end
                 end
             end
-            i = j + 1
+            i = hi + 1
         else
             i = i + 1
         end
@@ -248,7 +314,7 @@ end
 -- 替代回来的词塞进 nova_picked 反向锁死，现在被退回的词排在原首选后面，不会锁死，新词不学反而要再选一次）。
 -- 原字读不出来（""）、有简拼（编码是 ""）时不退回。同一个原字只问一次、只退回一次。
 -- 然后学边界、学词，三组各自出错不影响别的组。
-local function commit(event, state)
+local function commit(event, state, skip_key)
     if not event.input or not matches(event) then return {} end
     local list, asked, done = {}, {}, {}
     for _, block in ipairs(event.blocks) do
@@ -262,7 +328,7 @@ local function commit(event, state)
         end
     end
     append(list, guarded(learn_bounds(event)))
-    return append(list, guarded(learn_words(event)))
+    return append(list, guarded(learn_words(event, skip_key)))
 end
 
 -- 备选盖住整段输入时（like 选「立刻」换掉「李克」），树上没有选过的块，learn_words 记不到：这个词
@@ -277,17 +343,17 @@ end
 -- 学词、退回都包在 guard 里，出错时照常上屏（规则 7）。
 local function alternative(event, state)
     local text, replaced, code = event.text, event.replaced, event.code
-    local proceed = { op = "select", text = text, missing = commit(event, state) }
-    if not event.chosen then return { proceed } end
+    if not event.chosen then return { { op = "select", text = text, missing = commit(event, state) } } end
     local count = #code // 2
-    local list = {}
+    local list, skip_key = {}, nil
     if code ~= "" and replaced and replaced ~= "" and replaced ~= text and rejectable(state, code, replaced) then
         append(list, guarded({ reject(code, replaced) }))
     end
     if count >= 2 and count <= LEARN_MAX and utf8.len(text) == count then
         append(list, guarded({ learn(code, text) }))
+        skip_key = code .. "\t" .. text
     end
-    list[#list + 1] = proceed
+    list[#list + 1] = { op = "select", text = text, missing = commit(event, state, skip_key) }
     return list
 end
 
