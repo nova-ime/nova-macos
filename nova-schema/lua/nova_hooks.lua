@@ -854,6 +854,38 @@ local function check_output_owner(ctx)
     ctx:set_property("nova_output_owner", "")
 end
 
+local function tree_coverage(c)
+    local raw = c and c.get_property and (c:get_property("nova_tree") or "") or ""
+    if raw == "" or raw == "\n" then return 0, false end
+    local covered_to, has_blocks = 0, false
+    for line in raw:gmatch("[^\n]+") do
+        local from_s, to_s = line:match("^[^\t]*\t(%d+)\t(%d+)\t")
+        if from_s then
+            has_blocks = true
+            local b_from, b_to = tonumber(from_s), tonumber(to_s)
+            if b_from == covered_to and b_to > covered_to then
+                covered_to = b_to
+            else
+                break
+            end
+        end
+    end
+    return covered_to, has_blocks
+end
+
+local function has_pending_syllable(c, lid, inp, has_blocks, covered_to)
+    if inp == "" or lid == "table" then return false end
+    -- 全拼由 nova_quanpin 写入 nova_qp_pend（格式：码长:输入长度:原始前缀），须校验输入长度防残留。
+    local qp_pend = c and c.get_property and (c:get_property("nova_qp_pend") or "") or ""
+    if qp_pend ~= "" then
+        local _, pend_len = qp_pend:match("^(%d+):(%d+):")
+        if tonumber(pend_len) == #inp then return true end
+    end
+    if has_blocks and covered_to < #inp then return true end
+    if lid ~= "quanpin" and not has_blocks and inp:match("^[a-z]$") ~= nil then return true end
+    return false
+end
+
 local function make_nova_api(plugin)
     local id, dir = plugin.id, plugin.dir
 
@@ -980,6 +1012,7 @@ local function make_nova_api(plugin)
                 local raw = (c and c.get_property and (c:get_property("nova_qp_raw") or "")) or ""
                 if raw == "" then raw = inp end
                 local cur_str = (c and c.get_property and (c:get_property("nova_cursor") or "")) or ""
+                local covered_to, has_blocks = tree_coverage(c)
                 return {
                     id = lid,
                     is_quanpin = lid == "quanpin",
@@ -989,6 +1022,8 @@ local function make_nova_api(plugin)
                     input = inp,
                     focused = cur_str ~= "",
                     cursor = tonumber(cur_str) or #inp,
+                    covered_to = covered_to,
+                    pending = has_pending_syllable(c, lid, inp, has_blocks, covered_to),
                 }
             end)
         end,
@@ -1387,16 +1422,24 @@ function M.sync(ctx)
         if a.priority ~= b.priority then return a.priority > b.priority end
         return a.load_order < b.load_order
     end)
-    -- 检测同热键声明冲突（例如多个 on_key 插件抢同一个 hotkey 设置值）
-    local hotkey_owners = {}
+    -- 检测同热键 / 同前导键声明冲突（例如多个 on_key 插件抢同一个 hotkey 或 leader 设置值）
+    local hotkey_owners, leader_owners = {}, {}
     for _, p in ipairs(plugins) do
         if not p.disabled and type(p.hooks.on_key) == "function" then
             local hk = p.settings and p.settings.hotkey
-            if type(hk) == "string" and hk ~= "" and hk ~= "none" then
+            if type(hk) == "string" and hk ~= "" and hk ~= "none" and hk ~= "off" then
                 if hotkey_owners[hk] then
                     record_conflict("hotkey", hk, hotkey_owners[hk], p.id)
                 else
                     hotkey_owners[hk] = p.id
+                end
+            end
+            local ld = p.settings and p.settings.leader
+            if type(ld) == "string" and ld ~= "" and ld ~= "none" and ld ~= "off" then
+                if leader_owners[ld] then
+                    record_conflict("leader", ld, leader_owners[ld], p.id)
+                else
+                    leader_owners[ld] = p.id
                 end
             end
         end

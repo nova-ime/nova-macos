@@ -604,7 +604,7 @@ local nova_stub = setmetatable({
     tree = { blocks = function() return {} end, add_alts = function() return false end, clear = noop },
     services = { register = function() return true end, unregister = noop, get = function() return {} end },
     lookup = function() return {} end, lookup_pinyin = function() return {} end,
-    layout = function() return { id = "zrm", is_quanpin = false, is_table = false, is_shuangpin = true, raw = "nihk", input = "nihk", focused = false } end,
+    layout = function() return { id = "zrm", is_quanpin = false, is_table = false, is_shuangpin = true, raw = "nihk", input = "nihk", focused = false, cursor = 4, covered_to = 4, pending = false } end,
     sp_to_zrm = noop, sp_initial = noop, sp_keys = function() return {} end,
     commit_text = noop, request_idle = function() return false end,
     is_idle = function() return false end, now_ms = function() return 0 end, random = function() return 1 end,

@@ -1046,6 +1046,133 @@ do
     ctx.set_option, ctx.get_option, ctx.is_composing, ctx.refresh_non_confirmed_composition = nil, nil, nil, nil
 end
 
+-- 10. nova.layout(ctx) 的 covered_to / pending 与 settings.leader 冲突检测
+do
+    local p_cov = tmp_root .. "/plugin_cov/"
+    local p_ld1 = tmp_root .. "/plugin_ld1/"
+    local p_ld2 = tmp_root .. "/plugin_ld2/"
+    local p_off1 = tmp_root .. "/plugin_off1/"
+    local p_off2 = tmp_root .. "/plugin_off2/"
+    mkdir(p_cov); mkdir(p_ld1); mkdir(p_ld2); mkdir(p_off1); mkdir(p_off2)
+
+    write_file(p_cov .. "manifest.yaml", "id: plugin_cov\ntype: hook\n")
+    write_file(p_cov .. "hook.lua", [[
+        return {
+            on_key = function(key, c)
+                local info = nova.layout(c)
+                nova.storage.set("covered_to", tostring(info.covered_to))
+                nova.storage.set("pending", tostring(info.pending))
+                return true
+            end,
+        }
+    ]])
+    ctx:set_property("nova_hooks", p_cov)
+    ctx:set_property("nova_plugins_gen", "cov_1")
+    ctx.get_option = function(self, k)
+        if k == "quanpin" then return ctx:get_property("_test_qp") == "1" end
+        return false
+    end
+
+    local function probe(inp, tree, qp, qp_pend, layout_type)
+        ctx.input = inp
+        ctx:set_property("nova_tree", tree or "")
+        ctx:set_property("_test_qp", qp and "1" or "")
+        ctx:set_property("nova_layout", qp and "quanpin" or (layout_type == "table" and "table" or "zrm"))
+        ctx:set_property("nova_layout_type", layout_type or "")
+        ctx:set_property("nova_qp_pend", qp_pend or "")
+        ctx:set_property("nova_qp_raw", "")
+        hooks.processor.func({ keycode = 0x61 }, env)
+    end
+
+    local function read_probe()
+        local f = assert(io.open(tmp_root .. "/user_data/plugin_data/plugin_cov.tsv", "rb"))
+        local txt = f:read("a") or ""
+        f:close()
+        local res = {}
+        for k, v in txt:gmatch("([^\t\n]+)\t([^\n]*)\n?") do res[k] = v end
+        return tonumber(res.covered_to), res.pending == "true"
+    end
+
+    -- 空输入
+    probe("", "", false, "", "")
+    local cov, pend = read_probe()
+    check(cov == 0 and pend == false, "layout empty input: covered_to=0, pending=false")
+
+    -- 双拼完整覆盖
+    probe("nihk", "0\t0\t4\tnihk\t你好\31", false, "", "")
+    cov, pend = read_probe()
+    check(cov == 4 and pend == false, "layout shuangpin complete: covered_to=4, pending=false")
+
+    -- 双拼末尾单字母未覆盖
+    probe("nihkz", "0\t0\t4\tnihk\t你好\31", false, "", "")
+    cov, pend = read_probe()
+    check(cov == 4 and pend == true, "layout shuangpin trailing letter: covered_to=4, pending=true")
+
+    -- 双拼单字母起手无树
+    probe("z", "", false, "", "")
+    cov, pend = read_probe()
+    check(cov == 0 and pend == true, "layout shuangpin lone letter: covered_to=0, pending=true")
+
+    -- 双拼词块不连续覆盖
+    probe("nihkab", "0\t0\t2\tni\t你\31\n0\t4\t6\tab\t啊\31", false, "", "")
+    cov, pend = read_probe()
+    check(cov == 2 and pend == true, "layout non-contiguous tree stops covered_to at gap")
+
+    -- 双拼无树多字母（短语/英文）不是 pending
+    probe("hello", "", false, "", "")
+    cov, pend = read_probe()
+    check(cov == 0 and pend == false, "layout shuangpin multi-letter without tree: pending=false")
+
+    -- 全拼带匹配的 nova_qp_pend（即使树覆盖到末尾仍为 pending）
+    probe("nihk", "0\t0\t4\tnihk\t你好\31", true, "2:4:ha", "")
+    cov, pend = read_probe()
+    check(cov == 4 and pend == true, "layout quanpin matching nova_qp_pend: pending=true")
+
+    -- 全拼残留的过期 nova_qp_pend（长度对不上）
+    probe("nihk", "0\t0\t4\tnihk\t你好\31", true, "1:5:z", "")
+    cov, pend = read_probe()
+    check(cov == 4 and pend == false, "layout quanpin stale nova_qp_pend ignored")
+
+    -- 形码模式恒为 false
+    probe("a", "", false, "", "table")
+    cov, pend = read_probe()
+    check(cov == 0 and pend == false, "layout table mode: pending=false")
+
+    -- settings.leader 冲突检测（不改 manifest）
+    write_file(p_ld1 .. "manifest.yaml", "id: plugin_ld1\ntype: hook\nsettings:\n  leader: {type: select, default: \"backslash\"}\n")
+    write_file(p_ld1 .. "hook.lua", "return { on_key = function() return nil end }\n")
+    write_file(p_ld2 .. "manifest.yaml", "id: plugin_ld2\ntype: hook\nsettings:\n  leader: {type: select, default: \"backslash\"}\n")
+    write_file(p_ld2 .. "hook.lua", "return { on_key = function() return nil end }\n")
+    ctx:set_property("nova_hooks", p_ld1 .. "\n" .. p_ld2)
+    ctx:set_property("nova_plugins_gen", "ld_1")
+    hooks.sync(ctx)
+    local saw_leader_conflict = false
+    for _, c in ipairs(hooks._conflicts()) do
+        if c.kind == "leader" and c.key == "backslash" then saw_leader_conflict = true end
+    end
+    check(saw_leader_conflict, "conflict detection catches duplicate settings.leader")
+
+    -- leader 设为 off / none 不报冲突
+    write_file(p_off1 .. "manifest.yaml", "id: plugin_off1\ntype: hook\nsettings:\n  leader: {type: select, default: \"off\"}\n")
+    write_file(p_off1 .. "hook.lua", "return { on_key = function() return nil end }\n")
+    write_file(p_off2 .. "manifest.yaml", "id: plugin_off2\ntype: hook\nsettings:\n  leader: {type: select, default: \"off\"}\n")
+    write_file(p_off2 .. "hook.lua", "return { on_key = function() return nil end }\n")
+    ctx:set_property("nova_hooks", p_off1 .. "\n" .. p_off2)
+    ctx:set_property("nova_plugins_gen", "ld_2")
+    hooks.sync(ctx)
+    local saw_off_conflict = false
+    for _, c in ipairs(hooks._conflicts()) do
+        if c.kind == "leader" then saw_off_conflict = true end
+    end
+    check(not saw_off_conflict, "disabled leader ('off') does not trigger conflict")
+
+    ctx:set_property("nova_layout", "")
+    ctx:set_property("nova_layout_type", "")
+    ctx:set_property("nova_qp_pend", "")
+    ctx:set_property("_test_qp", "")
+    ctx.get_option = nil
+end
+
 hooks.processor.fini(env)
 os.execute('rm -rf "' .. tmp_root .. '"')
 
