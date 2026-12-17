@@ -45,12 +45,15 @@
       "alt": {"prev": "alt+left", "next": "alt+right"},
       "shift": {"prev": "shift+left", "next": "shift+right"}
     },
+    "char": {
+      "tab": {"prev": "shift+tab", "next": "shift+tab"}
+    },
     "resize": {
       "brackets": {"prev": "bracketleft", "next": "bracketright"},
       "comma": {"prev": "comma", "next": "period"}
     }
   },
-  "hotkeyDefaults": {"focus": "tab", "letter": "plain", "syllable": "alt", "resize": "brackets"},
+  "hotkeyDefaults": {"focus": "tab", "char": "tab", "letter": "plain", "syllable": "alt", "resize": "brackets"},
   "auxFallback": {"name": "自然码形码", "codes": {"你": "re", "诗": "ys"}},
   "steps": [
     {
@@ -114,7 +117,8 @@
       "title": "移光标改错",
       "body": [
         "上屏前可以在整句里走动：黄底的是焦点词，按 {key:down} {key:up} 或数字换掉它。",
-        "{hotkey:focus.next} {hotkey:focus.prev} 按词跳，{hotkey:letter.prev} {hotkey:letter.next} 逐个字母移，{hotkey:resize.prev} {hotkey:resize.next} 调整焦点词的切分。这些键可以在设置 → 选项里换，这里显示的是你现在用的。"
+        "{hotkey:focus.next} 选下一个词，{hotkey:char.next} 在选中的词里逐个选字（选中的字反色，换完自动选下一个字）。",
+        "{hotkey:letter.prev} {hotkey:letter.next} 逐个字母移，{hotkey:resize.prev} {hotkey:resize.next} 调整焦点词的切分。这些键可以在设置 → 选项里换，这里显示的是你现在用的。"
       ],
       "tasks": [
         {

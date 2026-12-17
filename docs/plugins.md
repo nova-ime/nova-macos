@@ -199,7 +199,7 @@ aaaa	工
 分数相同时按文件顺序。多块整句再交给下游的语言模型重排。所以文件顺序只是一个先验：排得越前，越容易靠前。
 
 **交互（运行时）：**
-- 只有一块且有重码时，用普通候选列表，数字键直接选。有多块时输出词块树（`nova_tree`），Tab / Shift+Tab 在块之间移动焦点，焦点块里按 1–9 选词。选过的词会被记住。
+- 只有一块且有重码时，用普通候选列表，数字键直接选。有多块时输出词块树（`nova_tree`），Tab 把焦点移到下一块（到最后一块绕回第一块）、Shift+Tab 移到上一块，焦点块里按 1–9 选词。选过的词会被记住。
 - 大写字母（如 `RCC`、`V2`）直接当英文缩写混输；反引号 `` `...` `` 括起来的小写或带空格的英文原样输出。
 - keymap 插件在形码下支持这些动作：三个 toggle、`commit`、`backspace`/`delete_char`/`cancel`、`home`/`end`、`focus`、`page`、`select_char`、`cycle_alt`、`delete_word`、`select_num`。toggle 以外的动作只在输入中、且不在英文模式时生效。`kill_line`、`kill_block`、`transpose` 在形码下不做事，只吞掉按键。`letter`、`syllable`、`resize` 在形码下没有对应处理。
 

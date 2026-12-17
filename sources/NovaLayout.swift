@@ -46,6 +46,8 @@ struct NovaBlock: Equatable {
   let flags: String
   // Stage-2 停顿重排实际改写了该词块：显示克制星标 ✦。
   let refined: Bool
+  // 焦点块里选中的是第几个字（从 1 起），0 是选中整块。
+  let selectedChar: Int
 
   init(_ block: NovaUIBlock) {
     from = Int(block.from)
@@ -61,6 +63,7 @@ struct NovaBlock: Equatable {
     current = block.has_current != 0 ? Int(block.current) : nil
     flags = block.flags.map { String(cString: $0) } ?? ""
     refined = block.refined != 0
+    selectedChar = Int(block.selected_char)
   }
 
   // nova_tree 属性：每块一行，格式见 nova_sentences.lua。解析在 nova-ui。
@@ -236,7 +239,7 @@ private final class NovaCContent {
                          corrected: block.corrected ? 1 : 0, uncertain: block.uncertain ? 1 : 0, overview: block.overview ? 1 : 0,
                          word: choice(block.word), alts: UnsafePointer(alternatives), alt_count: Int32(block.alternatives.count),
                          page: cString(block.page), has_current: block.current == nil ? 0 : 1, current: Int32(block.current ?? 0),
-                         flags: cString(block.flags), refined: block.refined ? 1 : 0)
+                         flags: cString(block.flags), refined: block.refined ? 1 : 0, selected_char: Int32(block.selectedChar))
     }
     candidates = source.candidates.map { NovaUICandidate(label: cString($0.label), text: cString($0.text), comment: cString($0.comment)) }
     map = source.letterMap.map { Int32($0) }

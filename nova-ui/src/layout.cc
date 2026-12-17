@@ -36,6 +36,10 @@ constexpr double kShareRow = 13;
 constexpr double kAltSpacing = 3;
 constexpr double kMaxAlts = 6;
 constexpr double kBadgeGap = 2;
+constexpr double kDashInset = 2;   // 预测列的虚线离备选格边缘多远
+constexpr double kDashCorner = 3;  // 圆角处留空
+constexpr double kDashLength = 4;
+constexpr double kDashGap = 3;
 constexpr const char* kRefinedBadge = "\xE2\x9C\xA6";  // ✦
 
 struct Rect {
@@ -55,6 +59,8 @@ struct Style {
   bool linear, show_share;
   // 主题里的形状，NovaUIStyle 里为 0 的取默认值（见 MakeStyle）。
   double card_radius, chip_radius, edge, chip_padding, column_gap, row_height, chip_height;
+  NovaUISelectedCharStyle selected_char_style;
+  NovaUIPreviewAltStyle preview_alt_style;
   double RowHeight() const { return std::ceil(size * row_height); }
   double ChipHeight() const { return std::ceil(size * chip_height); }
   double AltHeight() const { return std::ceil(size * row_height); }
@@ -64,10 +70,14 @@ struct Style {
 
 Style MakeStyle(const NovaUIStyle& in) {
   auto pick = [](double value, double fallback) { return value > 0 ? value : fallback; };
+  const auto selected_char =
+      in.selected_char_style == NOVA_SELECTED_CHAR_UNDERLINE ? NOVA_SELECTED_CHAR_UNDERLINE : NOVA_SELECTED_CHAR_INVERT;
+  const auto preview_alt =
+      in.preview_alt_style == NOVA_PREVIEW_ALT_SOLID ? NOVA_PREVIEW_ALT_SOLID : NOVA_PREVIEW_ALT_DASHED;
   return {in.font_size, in.linear != 0, in.show_share != 0,
           pick(in.card_radius, kCornerRadius), pick(in.chip_radius, kChipRadius), pick(in.edge, kEdge),
           pick(in.chip_padding, kChipPadding), pick(in.column_gap, kColumnGap), pick(in.row_height, 1.5),
-          pick(in.chip_height, 1.6)};
+          pick(in.chip_height, 1.6), selected_char, preview_alt};
 }
 
 // 一排词块的竖向坐标。d 是离词块顶边的距离；往上长时整排上下翻转。
@@ -157,6 +167,25 @@ class Layout {
 
   void AddBox(std::vector<NovaUIBox>& to, const Rect& rect, double radius, NovaUIColor color) {
     to.push_back({rect.C(), radius, color});
+  }
+
+  // 格子内侧的一圈虚线，用小矩形拼（显示列表只有实心矩形，各端的绘制代码不用改）。圆角处留空。
+  void AddDashes(const Rect& outer, NovaUIColor color) {
+    const Rect r = outer.InsetBy(kDashInset, kDashInset);
+    auto side = [&](double length, auto&& add) {
+      const double usable = length - kDashCorner * 2;
+      const int count = static_cast<int>((usable + kDashGap) / (kDashLength + kDashGap));
+      const double start = kDashCorner + (usable - (count * (kDashLength + kDashGap) - kDashGap)) / 2;
+      for (int i = 0; i < count; i++) add(start + i * (kDashLength + kDashGap));
+    };
+    side(r.w, [&](double at) {
+      AddBox(boxes_, {r.x + at, r.y, kDashLength, 1}, 0, color);
+      AddBox(boxes_, {r.x + at, r.MaxY() - 1, kDashLength, 1}, 0, color);
+    });
+    side(r.h, [&](double at) {
+      AddBox(boxes_, {r.x, r.y + at, 1, kDashLength}, 0, color);
+      AddBox(boxes_, {r.MaxX() - 1, r.y + at, 1, kDashLength}, 0, color);
+    });
   }
 
   void AddHit(const Rect& rect, NovaUIActionKind action, int value) { hits_.push_back({rect.C(), action, value}); }
@@ -339,13 +368,8 @@ class Layout {
       const double x = left[index];
       AddRun(letters[index], NOVA_FONT_LETTER, covered.count(index) ? NOVA_COLOR_PRIMARY : NOVA_COLOR_DIM, x,
              Baseline(row_rect, NOVA_FONT_LETTER));
-      // 光标落在点的字母后面：焦点按光标前一个字母算。全拼按拼音字母放光标，可以落在音节中间。
-      if (content.letter_map_count > 0) {
-        AddHit({x, row_rect.MinY(), width, row_rect.h}, NOVA_ACTION_LETTER, index + 1);
-      } else {
-        AddHit({x, row_rect.MinY(), width, row_rect.h}, NOVA_ACTION_CURSOR,
-               nova_ui_code_position(&content, index + 1));
-      }
+      // 光标落在点的字母后面，选中光标前那个字。全拼按拼音字母放光标，可以落在音节中间。
+      AddHit({x, row_rect.MinY(), width, row_rect.h}, NOVA_ACTION_LETTER, index + 1);
     }
     for (int i = 0; i < content.block_count; i++) {
       const NovaUIBlock& block = content.blocks[i];
@@ -484,9 +508,11 @@ class Layout {
     // 焦点块换底色，不用描边。
     AddBox(boxes_, rect, s_.chip_radius, column.block->focused ? NOVA_COLOR_FOCUS : nova_ui_block_color(column.block));
     AddHit(rect, NOVA_ACTION_FOCUS, column.index);
-    const NovaUIColor chip_text_color = column.block->focused ? NOVA_COLOR_BLACK : NOVA_COLOR_CHIP_TEXT;
+    const NovaUIColor chip_text_color = column.block->focused ? NOVA_COLOR_FOCUS_TEXT : NOVA_COLOR_CHIP_TEXT;
     AddRun(column.chip, NOVA_FONT_BODY, chip_text_color,
            x + s_.chip_padding, Baseline(rect, NOVA_FONT_BODY));
+    if (column.block->focused && column.block->selected_char > 0)
+      AddSelectedChar(column, x + s_.chip_padding, rect);
     if (column.refined) {
       AddRun(kRefinedBadge, NOVA_FONT_LABEL, chip_text_color,
              x + s_.chip_padding + column.chip_text_width + kBadgeGap, Baseline(rect, NOVA_FONT_LABEL));
@@ -496,6 +522,33 @@ class Layout {
       AddRun(column.share, NOVA_FONT_SHARE, NOVA_COLOR_SHARE,
              x + (column.chip_width - std::ceil(Width(column.share, NOVA_FONT_SHARE))) / 2, Baseline(row, NOVA_FONT_SHARE));
     }
+  }
+
+  // 焦点块里选中了一个字：默认规则是焦点块底/字反色（focus_text 做底，focus 做字），
+  // 主题也可通过 shape/selected_char 切为下划线，全部复用焦点块语义色，不增加新颜色。
+  void AddSelectedChar(const Column& column, double text_x, const Rect& chip) {
+    const std::string& text = column.chip;
+    size_t at = 0, end = 0;
+    int units = 0, length = 0;  // UTF-16 码元
+    for (int n = 0; n < column.block->selected_char; n++) {
+      if (end >= text.size()) return;
+      at = end;
+      units += length;
+      const unsigned char lead = static_cast<unsigned char>(text[at]);
+      end = std::min(text.size(), at + (lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1));
+      length = lead >= 0xF0 ? 2 : 1;
+    }
+    const double left = Width(text.substr(0, at), NOVA_FONT_BODY);
+    const double width = Width(text.substr(0, end), NOVA_FONT_BODY) - left;
+    if (s_.selected_char_style == NOVA_SELECTED_CHAR_UNDERLINE) {
+      AddBox(boxes_, {text_x + left, chip.MaxY() - 3, width, 2}, 1, NOVA_COLOR_FOCUS_TEXT);
+      return;
+    }
+    AddBox(boxes_, {text_x + left - 1, chip.y + 2, width + 2, chip.h - 4}, 4, NOVA_COLOR_FOCUS_TEXT);
+    NovaUIRun& run = runs_.back().run;
+    run.hl_start = units;
+    run.hl_end = units + length;
+    run.hl_color = NOVA_COLOR_FOCUS;
   }
 
   void Move(double x, double y) { path_.push_back({NOVA_PATH_MOVE, x, y, 0, 0, 0, 0}); }
@@ -526,6 +579,9 @@ class Layout {
       // ↓/↑ 换上的那一项铺蓝色，和普通列表的高亮一样。
       AddBox(boxes_, rect, 5,
              column.block->has_current && column.block->current == static_cast<int>(row) + 1 ? NOVA_COLOR_BLUE : NOVA_COLOR_ALT_FILL);
+      // 没有焦点时自动挂出来的列（预测）：默认在格子里加一圈词块色虚线，可由主题 shape/preview_alt 关掉。
+      if (!column.block->focused && s_.preview_alt_style == NOVA_PREVIEW_ALT_DASHED)
+        AddDashes(rect, nova_ui_block_color(column.block));
       AddHit(rect, NOVA_ACTION_PIN, column.first_label + static_cast<int>(row));
       const double line = Baseline(rect, NOVA_FONT_BODY);
       double cursor = cell_x + kAltPadding;

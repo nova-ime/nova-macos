@@ -37,7 +37,8 @@ typedef enum {
   NOVA_COLOR_PRIMARY,    /* 主文字（白） */
   NOVA_COLOR_DIM,        /* 次要文字 */
   NOVA_COLOR_SHARE,      /* 词频比例的小字 */
-  NOVA_COLOR_BLACK,      /* 焦点块（黄底）上的字 */
+  NOVA_COLOR_BLACK,      /* 焦点块上的字（历史名称，等价于 NOVA_COLOR_FOCUS_TEXT） */
+  NOVA_COLOR_FOCUS_TEXT = NOVA_COLOR_BLACK,
   NOVA_COLOR_CHIP_TEXT,  /* 蓝、橙、紫、绿词块上的字（主题里是 chip_text；默认白） */
   NOVA_COLOR_COUNT
 } NovaUIColor;
@@ -91,6 +92,8 @@ typedef struct {
   const char* flags;
   /* Stage-2 停顿重排实际改写了该词块（相对 Stage-1 首选）：显示克制星标 ✦。 */
   int refined;
+  /* 焦点块里选中的单个字（从 1 起），0 是选中整块。默认按焦点块反色，可由主题 shape/selected_char 切换。 */
+  int selected_char;
 } NovaUIBlock;
 
 typedef struct {
@@ -188,11 +191,21 @@ void nova_ui_content_free(NovaUIContentHandle* handle);
 
 /* ---- 排版 ---- */
 
+typedef enum {
+  NOVA_SELECTED_CHAR_INVERT = 0,   /* 默认规则：焦点块底/字反色（focus_text 做底，focus 做字） */
+  NOVA_SELECTED_CHAR_UNDERLINE = 1 /* 下划线：保持焦点字色，选中字底部画 focus_text 下划线 */
+} NovaUISelectedCharStyle;
+
+typedef enum {
+  NOVA_PREVIEW_ALT_DASHED = 0, /* 默认规则：预测列备选格内侧加一圈词块色虚线 */
+  NOVA_PREVIEW_ALT_SOLID = 1   /* 无虚线：预测列备选格与焦点备选格同为实底 */
+} NovaUIPreviewAltStyle;
+
 typedef struct {
   double font_size; /* 正文字号 */
   int linear;       /* 普通列表横排 */
   int show_share;   /* 在词和备选下面显示词频比例，对应 style/show_share */
-  /* 以下是主题里的形状，0 表示用默认值（括号里），只写前三项的旧代码不受影响。
+  /* 以下是主题里的形状与外观定语，0 表示用默认值（括号里），只写前三项的旧代码不受影响。
    * nova_ui_theme_style 会按主题填好。 */
   double card_radius;  /* 普通列表底板的圆角（10） */
   double chip_radius;  /* 词块、备选格的圆角（6） */
@@ -201,6 +214,8 @@ typedef struct {
   double column_gap;   /* 词块之间的距离（12） */
   double row_height;   /* 行高 / 字号（1.5） */
   double chip_height;  /* 词块高 / 字号（1.6） */
+  int selected_char_style; /* NovaUISelectedCharStyle，默认 0（反色） */
+  int preview_alt_style;   /* NovaUIPreviewAltStyle，默认 0（虚线） */
 } NovaUIStyle;
 
 typedef struct {
@@ -219,7 +234,7 @@ typedef struct {
   double font_size;
   NovaUIColor color;
   /* 高亮子串（UTF-16 码元 [hl_start, hl_end)）用 hl_color；hl_start < 0 表示没有。
-   * 只有 preedit 用：已转换部分是 DIM，选中部分是 PRIMARY。 */
+   * preedit 用它画选中部分（已转换部分是 DIM，选中部分是 PRIMARY），词块用它画选中的那个字。 */
   int hl_start;
   int hl_end;
   NovaUIColor hl_color;
@@ -241,8 +256,8 @@ typedef enum {
   NOVA_ACTION_SELECT = 0, /* 选第 value 个候选（当前页，从 0 起） */
   NOVA_ACTION_PIN,        /* 第 value 个备选（从 1 起），和数字键同一个编号 */
   NOVA_ACTION_FOCUS,      /* 第 value 个词块成为焦点（光标移到它的末尾） */
-  NOVA_ACTION_CURSOR,     /* 把原始字母光标移到第 value 个字母之前 */
-  NOVA_ACTION_LETTER      /* 全拼（letter_map 非空）：把拼音光标移到第 value 个拼音字母之前，可以在音节中间 */
+  NOVA_ACTION_CURSOR,     /* 把原始字母光标移到第 value 个字母之前（排版不再输出，点字母一律用 LETTER） */
+  NOVA_ACTION_LETTER      /* 点了字母行：光标移到第 value 个字母之前（全拼按拼音字母，可以在音节中间），选中光标前那个字 */
 } NovaUIActionKind;
 
 typedef struct {

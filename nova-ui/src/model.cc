@@ -79,10 +79,10 @@ static std::string FindPage(const std::string& flags) {
   return "";
 }
 
-// 标记里 h数字 的第一处的数字。
-static bool FindCurrent(const std::string& flags, int* out) {
+// 标记里 key数字 的第一处的数字（h 是 ↓/↑ 换到第几个备选，k 是选中第几个字）。
+static bool FindNumber(const std::string& flags, char key, int* out) {
   for (size_t i = 0; i < flags.size(); i++) {
-    if (flags[i] != 'h') continue;
+    if (flags[i] != key) continue;
     size_t j = i + 1;
     while (j < flags.size() && flags[j] >= '0' && flags[j] <= '9') j++;
     if (j == i + 1) continue;
@@ -128,8 +128,10 @@ NovaUITree* nova_ui_tree_parse(const char* tree_text) {
     }
     store.page = nova::FindPage(flags);
     int current = 0;
-    b.has_current = nova::FindCurrent(flags, &current);
+    b.has_current = nova::FindNumber(flags, 'h', &current);
     b.current = b.has_current ? current : 0;
+    int selected = 0;
+    b.selected_char = b.focused && nova::FindNumber(flags, 'k', &selected) ? selected : 0;
     tree->stores.push_back(std::move(store));
   }
   // 指针要等 vector 不再增长、元素不再搬动之后再取。

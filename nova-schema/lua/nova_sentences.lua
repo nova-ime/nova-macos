@@ -610,7 +610,8 @@ end
 --   含 s 是冻结的块（学到的切分，或选词时冻结的前文），nova_lm_filter 重选首选时不动它；
 --   含 x 是辅助码筛完还剩几个字、列成备选等用户选的块，见 choose_by_aux；
 --   含 t 是打错键后原样留下的字母块，见 tail_line。
---   a数字 后面还可以跟 p页码/总页数（焦点块的备选分页时）和 h序号（↓/↑ 换词时当前用的是这一页第几个）。
+--   a数字 后面还可以跟 p页码/总页数（焦点块的备选分页时）、h序号（↓/↑ 换词时当前用的是这一页第几个）
+--   和 k序号（选中了焦点块里的第几个字，选中整块时没有）。
 --   文字：`文字\31比例`；备选：`文字\31比例\31止[\31起]`，长度可以和块不同；带起点的是只换光标处
 --   一个字的单字备选（起点在块中间）。打错键的备选再带上改好的编码：`文字\31\31止\31起\31编码[\31种类\31整句]`。
 --   比例是在同段候选里占的词频比例，不是真实概率，可以为空。
@@ -1310,8 +1311,8 @@ local function span_words(env, key, want, limit)
     return words
 end
 
--- 焦点块的全部备选。光标在块中间（选中了一个字）时第一页先列这个字的单字，再列同长度、别的长度的词，
--- 后面接更多的单字和同长度词；光标在块末尾（Tab、点击、翻候选列落在这里，选中的是整块）时整词在前，
+-- 焦点块的全部备选。选中了一个字（Shift+Tab、←/→、点字母）时第一页先列这个字的单字，再列同长度、别的长度的词，
+-- 后面接更多的单字和同长度词；选中整块（Tab、点词块、翻候选列）时整词在前，
 -- 后面接首字单字（从左到右拆词重选，含当前首字本身），避免翻页后全被尾字或大量同长词占满而改不到前面的字。
 local function all_alternatives(env, tokens, offsets, block, cursor_syllable, whole)
     local result = alternatives(env, tokens, offsets, block, not whole and cursor_syllable or nil)
@@ -1365,7 +1366,7 @@ local function all_alternatives(env, tokens, offsets, block, cursor_syllable, wh
     return result
 end
 
--- 光标前一个字母所在的块和音节（光标在开头时取第一个字母），以及光标是不是正好在块末尾。
+-- 光标前一个字母所在的块和音节（光标在开头时取第一个字母），以及选中的是不是整块。
 -- 没有焦点或在没打完的字母上时返回 nil。
 local function focused_index(env, blocks, offsets, tokens, seg)
     local cursor = tonumber(env.engine.context:get_property("nova_cursor") or "")
@@ -1374,8 +1375,11 @@ local function focused_index(env, blocks, offsets, tokens, seg)
     for i, block in ipairs(blocks) do
         for k = block.first, block.last do
             if cursor >= offsets[k] and cursor < offsets[k] + #tokens[k] then
-                -- 第三个返回值：光标正好在块末尾，选中的是整块，见 all_alternatives。
-                return i, k, cursor + 1 == offsets[block.last] + #tokens[block.last]
+                -- 第三个返回值：光标正好在块末尾、又没有标成选中一个字（nova_char_at，见 nova_tree_keys 的 mark_char）
+                -- 时，选中的是整块，见 all_alternatives。
+                local context = env.engine.context
+                local by_char = context:get_property("nova_char_at") == context:get_property("nova_cursor") .. ":" .. context.input
+                return i, k, not by_char and cursor + 1 == offsets[block.last] + #tokens[block.last]
             end
         end
     end
@@ -1487,7 +1491,7 @@ local function pick_overview(env, blocks, tokens, offsets, partial)
         end
     end
     -- 2. 最左边的可疑块，只找最后一个选过的块右边的：选完一块，列往右走到下一个；右边改完就收起，
-    --    不回头挂到左边（左边常是跟着选词重算才变色的块，列跳回去用户会觉得莫名其妙），想改按 Shift+Tab。
+    --    不回头挂到左边（左边常是跟着选词重算才变色的块，列跳回去用户会觉得莫名其妙），想改用 Tab 选。
     local last_pinned = 0
     for i, block in ipairs(blocks) do if block.pinned then last_pinned = i end end
     local function first_suspicious(from, to)
@@ -1600,6 +1604,11 @@ local function serialize(env, blocks, tokens, offsets, focus, ages, cursor_sylla
             end
             if pages > 1 then fields[1] = fields[1] .. "p" .. (page + 1) .. "/" .. pages end
             if current and current > 0 then fields[1] = fields[1] .. "h" .. ((current - 1) % MAX_ALTS + 1) end
+            -- 选中了多字词里的一个字：k 加第几个字，面板把这个字反色；nova_lm 看到它不往第一页插整词的改法。
+            if cursor_syllable and not whole and block.last > block.first
+                and utf8.len(block.text) == block.last - block.first + 1 then
+                fields[1] = fields[1] .. "k" .. (cursor_syllable - block.first + 1)
+            end
         end
         for _, alt in ipairs(alts) do
             if alt.code then
@@ -1928,16 +1937,20 @@ local function build_tree(env, tokens, seg, cand, stop, partial)
         context:set_property("nova_tree_groups", table.concat(groups, "\n"))
     end
     choose_by_aux(env, blocks, tokens, offsets)
-    -- 聚焦选完一块后焦点挪到下一块（见 nova_tree_keys 的 choose）：按新树把光标放到从记下的起点开始那块的末尾。只用一次。
+    -- 聚焦选完一块后焦点挪到下一块（见 nova_tree_keys 的 choose）：按新树把光标放到从记下的起点开始那块的末尾，
+    -- 起点前面带 c 的放到那块首字的末尾、只选中这个字。只用一次。
     local focus_next = context:get_property("nova_focus_next") or ""
     if focus_next ~= "" then
         context:set_property("nova_focus_next", "")
-        local at, typed = focus_next:match("^(%d+):(.*)$")
+        local char, at, typed = focus_next:match("^(c?)(%d+):(.*)$")
         if typed == context.input then
             local rel = tonumber(at) - seg._start
             for _, block in ipairs(blocks) do
                 if offsets[block.first] == rel then
-                    context:set_property("nova_cursor", tostring(seg._start + offsets[block.last] + #tokens[block.last]))
+                    local k = char == "c" and block.first or block.last
+                    local cursor = tostring(seg._start + offsets[k] + #tokens[k])
+                    context:set_property("nova_cursor", cursor)
+                    if k < block.last then context:set_property("nova_char_at", cursor .. ":" .. context.input) end
                     break
                 end
             end

@@ -433,7 +433,7 @@ do
             tostring(rc_sp), st2.commit_calls()))
 end
 
--- A-col. 单列候选：没有焦点时 Tab 从挂着候选列（标记 o）的块起跳；聚焦时选整词退出焦点、只换一个字留在原块。
+-- A-col. 单列候选：没有焦点时往后到第一块、往前到最后一块，不管候选列（标记 o）挂在哪；选完词往右走。
 do
     -- 三块 gvdh|annq|fhzl，候选列挂在第 2 块。
     local function column_tree(focused_idx)
@@ -448,15 +448,15 @@ do
     local env, ctx = make_env({ input = "gvdhannqfhzl" })
     ctx:set_property("nova_tree", column_tree(nil))
     tree_keys.func(make_key(string.byte("l"), { ctrl = true }), env)
-    check(ctx:get_property("nova_cursor") == "12",
-        string.format("column Tab: expected focus on block right of column (cursor 12) got '%s'",
+    check(ctx:get_property("nova_cursor") == "4",
+        string.format("column focus:1: expected focus on first block (cursor 4) got '%s'",
             tostring(ctx:get_property("nova_cursor"))))
 
     local env2, ctx2 = make_env({ input = "gvdhannqfhzl" })
     ctx2:set_property("nova_tree", column_tree(nil))
     tree_keys.func(make_key(string.byte("h"), { ctrl = true }), env2)
-    check(ctx2:get_property("nova_cursor") == "4",
-        string.format("column Shift+Tab: expected focus on block left of column (cursor 4) got '%s'",
+    check(ctx2:get_property("nova_cursor") == "12",
+        string.format("column focus:-1: expected focus on last block (cursor 12) got '%s'",
             tostring(ctx2:get_property("nova_cursor"))))
 
     -- 聚焦第 1 块，选整词「柜当」：焦点挪到下一块（先放进下一块的第一个字母，记下起点，nova_sentences 出树时挪到块尾）。
@@ -493,13 +493,13 @@ do
         string.format("whole-block prefix choose: expected cursor 3 focus_next '2:gvdhan' got cursor='%s' next='%s'",
             tostring(ctx4b:get_property("nova_cursor")), tostring(ctx4b:get_property("nova_focus_next"))))
 
-    -- 光标在块中间（cursor == 2 < chosen.to）选首字「规」：留在原位，不推进焦点。
+    -- 选中首字（cursor == 2 < chosen.to）时选「规」：接着选中后面的字（nova_focus_next 带 c）。
     local env4c, ctx4c = make_env({ input = "gvdhan" })
     ctx4c:set_property("nova_tree", prefix_tree)
     ctx4c:set_property("nova_cursor", "2")
     tree_keys.func(make_key(string.byte("1"), { alt = true }), env4c)
-    check(ctx4c:get_property("nova_cursor") == "2" and (ctx4c:get_property("nova_focus_next") or "") == "",
-        string.format("mid-block prefix choose: expected cursor 2 no focus_next got cursor='%s' next='%s'",
+    check(ctx4c:get_property("nova_cursor") == "3" and ctx4c:get_property("nova_focus_next") == "c2:gvdhan",
+        string.format("selected char choose: expected cursor 3 focus_next 'c2:gvdhan' got cursor='%s' next='%s'",
             tostring(ctx4c:get_property("nova_cursor")), tostring(ctx4c:get_property("nova_focus_next"))))
 
     -- 没有焦点时 PageDown 翻候选列：聚焦挂列的第 2 块，从第 1 页看起，不打开整句列表。
@@ -887,11 +887,10 @@ bindings:
         string.format("E13 table ctrl+k re-sends Shift+Delete while composing: rc=%s sent=%s input=%s", tostring(trk2), tostring(tsent[1]), tctx2.input))
 end
 
--- F1. 换焦点词块不循环：第一块按 focus:-1（Shift+Tab）停在第一块；最后一块按 Tab 停在最后一块。
+-- F1. 换焦点词块：第一块按 focus:-1 停在第一块；最后一块按 Tab 绕回第一块。
 do
     for _, case in ipairs({
         { name = "ctrl+h focus:-1", key = make_key(string.byte("h"), { ctrl = true }), gen = "80" },
-        { name = "shift+tab", key = make_key(0xff09, { shift = true }), gen = "81" },
     }) do
         local env, ctx = make_env({ input = "gvdhannq", gen = case.gen })
         ctx:set_property("nova_tree", make_sample_tree(1))
@@ -901,11 +900,50 @@ do
             string.format("F1 %s on first block stays: rc=%s cursor=%s", case.name, tostring(rc), tostring(ctx:get_property("nova_cursor"))))
     end
     local env, ctx = make_env({ input = "gvdhannq", gen = "82" })
-    ctx:set_property("nova_tree", make_sample_tree(1))
+    ctx:set_property("nova_tree", make_sample_tree(2))
     ctx:set_property("nova_cursor", "8")
     local rc = tree_keys.func(make_key(0xff09), env)
-    check(rc == 1 and ctx:get_property("nova_cursor") == "8",
-        string.format("F1 tab on last block stays: rc=%s cursor=%s", tostring(rc), tostring(ctx:get_property("nova_cursor"))))
+    check(rc == 1 and ctx:get_property("nova_cursor") == "4",
+        string.format("F1 tab on last block wraps: rc=%s cursor=%s", tostring(rc), tostring(ctx:get_property("nova_cursor"))))
+end
+
+-- F2. Shift+Tab 逐个选字：没有焦点时先选最后一块，之后 首字 → 末字 → 整块 → 首字；选着字时按 Tab 到下一块（整块）。
+do
+    local env, ctx = make_env({ input = "gvdhannq", gen = "83" })
+    local TAB = 0xff09
+    local function step(name, mods, focused_before, cursor, mark)
+        ctx:set_property("nova_tree", make_sample_tree(focused_before))
+        local rc = tree_keys.func(make_key(TAB, mods), env)
+        local got, at = ctx:get_property("nova_cursor") or "", ctx:get_property("nova_char_at") or ""
+        check(rc == 1 and got == cursor and at == mark,
+            string.format("F2 %s: expected cursor=%s mark='%s' got rc=%s cursor=%s mark='%s'", name, cursor, mark, tostring(rc), got, at))
+    end
+    local SHIFT = { shift = true }
+    step("unfocused -> last block", SHIFT, nil, "8", "")
+    step("first char", SHIFT, 2, "6", "6:gvdhannq")
+    step("last char", SHIFT, 2, "8", "8:gvdhannq")
+    step("whole again", SHIFT, 2, "8", "")
+    step("first char again", SHIFT, 2, "6", "6:gvdhannq")
+    step("tab leaves char, wraps to first block", {}, 2, "4", "")
+    step("tab to next block", {}, 1, "8", "")
+end
+
+-- F3. ←/→ 停在块末尾时选中的是末字（标 nova_char_at）；点字母一样，点词块（F20 不带 nova_qp_click）选中整块。
+do
+    local env, ctx = make_env({ input = "gvdhannq", gen = "84" })
+    ctx:set_property("nova_tree", make_sample_tree(1))
+    ctx:set_property("nova_cursor", "3")
+    tree_keys.func(make_key(0xff53), env)
+    check(ctx:get_property("nova_cursor") == "4" and ctx:get_property("nova_char_at") == "4:gvdhannq",
+        "F3 right into block end selects the last char, mark=" .. tostring(ctx:get_property("nova_char_at")))
+    tree_keys.func(make_key(0xffd1), env)
+    check(ctx:get_property("nova_cursor") == "4" and ctx:get_property("nova_char_at") == "",
+        "F3 clicking the block selects it whole, mark=" .. tostring(ctx:get_property("nova_char_at")))
+    ctx:set_property("nova_qp_click", "8")
+    tree_keys.func(make_key(0xffd1), env)
+    check(ctx:get_property("nova_cursor") == "8" and ctx:get_property("nova_char_at") == "8:gvdhannq"
+            and ctx:get_property("nova_qp_click") == "",
+        "F3 clicking a letter selects its char, mark=" .. tostring(ctx:get_property("nova_char_at")))
 end
 
 os.execute('rm -rf "' .. tmp_root .. '"')

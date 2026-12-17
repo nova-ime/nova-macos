@@ -527,6 +527,10 @@ private final class NovaThemeFieldRow: NSStackView, NSMenuDelegate {
     switch choice {
     case "dark": "深色"
     case "light": "浅色"
+    case "invert": "反色"
+    case "underline": "下划线"
+    case "dashed": "虚线框"
+    case "solid": "无虚线"
     default: choice
     }
   }

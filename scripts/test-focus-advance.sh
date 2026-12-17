@@ -1,9 +1,13 @@
 #!/bin/bash
 # 聚焦选词后焦点挪到下一块（nova_tree_keys 的 choose + nova_sentences 的 nova_focus_next）实机回放：
-#   1. Home + Tab 聚焦第一块（不从标橙块起跳：一边输一边选时开头的块可能标橙，单按 Tab 会从它右边一块开始），数字键选一个整块备选：焦点落在右边下一块的块尾（按重新解码后的新树），整块选中；
+#   1. Home + Tab 聚焦第一块，数字键选一个整块备选：焦点落在右边下一块的块尾（按重新解码后的新树），整块选中；
 #   2. 再 Tab 到最后一块选词：退出焦点（光标回到末尾）；
 #   3. 聚焦不改块的文字：Tab 聚焦前后各块的字一样；切词（qxciqi，首选「切瓷器」）Tab 到「瓷器」、[ 拆开选「词」后焦点跳到最后一块，仍是模型选的「器」
 #      （以前聚焦的块模型不管，退回解码器的「其」）。
+#   8. 选中一个字：← →、按音节跳、Shift+Tab、点字母停在块末尾时，第一页先列末字的同音字，树上带 k；Tab 仍选中整块；
+#      选完一个字自动选下一个字；自然码、全拼都验。
+#   9. 选中一个字时：停顿刷新不丢选中；单字块、错键块、英文块按 Shift+Tab 不动；橙色块不把模型的整词改法插到第一项；
+#      不开插件、全开市场钩子各验一遍。
 # 不碰 ~/Library/NovaSquirrel，独立临时目录，退出即清理。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -237,6 +241,91 @@ int main(int argc, char** argv) {
            !t_back.empty() && t_back[0].flags.find(want_back) != std::string::npos,
            t_back.empty() ? "empty" : t_back[0].flags);
   }
+  // 8. 选中一个字。
+  auto focus_of = [](const std::vector<Block>& t) { for (auto& b : t) if (b.flags.find('f') != std::string::npos) return b; return Block{}; };
+  auto has_k = [](const Block& b, int n) { return b.flags.find("k" + std::to_string(n)) != std::string::npos; };
+  for (int quanpin = 0; quanpin < 2; ++quanpin) {
+    api->set_option(sid, "zrm", quanpin ? False : True); api->set_option(sid, "quanpin", quanpin ? True : False);
+    api->set_property(sid, "nova_layout", quanpin ? "quanpin" : "zrm");
+    const std::string tag = quanpin ? "quanpin_" : "zrm_";
+    auto type = [&](const char* zrm, const char* py) {
+      api->clear_composition(sid); api->set_property(sid, "nova_lm_reset", "1");
+      for (const char* s = quanpin ? py : zrm; *s; ++s) key((unsigned char)*s);
+    };
+    auto tail_first = [&](const std::string& name) {  // 「吃饭」[4,8) 选中「饭」：第一项是只换末字的备选
+      auto t = tree(); Block f = focus_of(t);
+      expect((tag + name).c_str(), f.from == 4 && f.to == 8 && has_k(f, 2) && !f.alts.empty() && f.alts[0].from == 6 && f.alts[0].to == 8
+             && prop("nova_cursor") == "8", dump(t) + " cursor=" + prop("nova_cursor"));
+    };
+    type("vswuiifj", "zhongwuchifan"); key(0xff51); key(0xff53); tail_first("letter_to_block_end_selects_last_char");
+    type("vswuiifj", "zhongwuchifan"); key(0xff51); api->process_key(sid, 0xff53, 1 << 3); tail_first("syllable_to_block_end_selects_last_char");
+    type("vswuiifj", "zhongwuchifan"); api->set_property(sid, "nova_qp_click", quanpin ? "13" : "8"); key(0xffd1); tail_first("click_last_letter_selects_last_char");
+    auto shift_tab = [&] { api->process_key(sid, 0xff09, 1); };
+    type("vswuiifj", "zhongwuchifan"); shift_tab();
+    { Block f = focus_of(tree()); expect((tag + "shift_tab_picks_last_block").c_str(), f.from == 4 && f.to == 8 && f.flags.find('k') == std::string::npos, dump(tree())); }
+    shift_tab();
+    { Block f = focus_of(tree()); expect((tag + "shift_tab_first_char").c_str(), f.from == 4 && has_k(f, 1), dump(tree())); }
+    shift_tab(); tail_first("shift_tab_last_char");
+    shift_tab();
+    { Block f = focus_of(tree()); expect((tag + "shift_tab_back_to_whole").c_str(), f.from == 4 && f.flags.find('k') == std::string::npos, dump(tree())); }
+    key(0xff09);
+    { Block f = focus_of(tree()); expect((tag + "tab_wraps_to_first_block").c_str(), f.from == 0 && f.to == 4 && f.flags.find('k') == std::string::npos
+             && !f.alts.empty() && f.alts[0].to == 4, dump(tree())); }
+    // 整块和末字在同一个光标位置：换词（↓）后再移回来，列表按新的选法重出，不留旧的。
+    key(0xff54); key(0xff51); key(0xff53);
+    { Block f = focus_of(tree()); expect((tag + "cycle_list_not_reused").c_str(), f.from == 0 && has_k(f, 2) && !f.alts.empty() && f.alts[0].from == 2, dump(tree())); }
+    // 逐字改「武汉市」：选首字后接着选中「汉」，再选后选中「市」，选完末字退出焦点。
+    type("wuhjui", "wuhanshi"); shift_tab(); shift_tab();
+    { Block f = focus_of(tree()); expect((tag + "tri_first_char").c_str(), f.from == 0 && f.to == 6 && has_k(f, 1), dump(tree())); }
+    key('1');
+    { auto t = tree(); Block f = focus_of(t); expect((tag + "tri_pick_moves_to_second_char").c_str(),
+        f.from == 2 && prop("nova_cursor") == "4" && (f.to == 4 || has_k(f, 1)) && prop("nova_focus_next").empty(), dump(t) + " cursor=" + prop("nova_cursor")); }
+    key('1');
+    { auto t = tree(); Block f = focus_of(t); expect((tag + "tri_pick_moves_to_third_char").c_str(),
+        f.from == 4 && f.to == 6 && prop("nova_cursor") == "6", dump(t) + " cursor=" + prop("nova_cursor")); }
+    key('1');
+    expect((tag + "tri_pick_last_exits_focus").c_str(), prop("nova_cursor").empty(), "cursor='" + prop("nova_cursor") + "' " + dump(tree()));
+  }
+  // 9. 选中一个字时的边界：停顿刷新、分不出字的块、模型的整词改法、钩子挂的备选。
+  auto type9 = [&](const char* s) { api->clear_composition(sid); api->set_property(sid, "nova_lm_reset", "1"); for (; *s; ++s) key((unsigned char)*s); };
+  auto shift_tab9 = [&] { api->process_key(sid, 0xff09, 1); };
+  auto show = [](const Block& b) { std::string s = b.flags + " " + b.text + ":"; for (auto& a : b.alts) s += a.text + "@" + std::to_string(a.from) + "-" + std::to_string(a.to) + " "; return s; };
+  api->set_option(sid, "zrm", True); api->set_option(sid, "quanpin", False); api->set_property(sid, "nova_layout", "zrm");
+  for (int hooks = 0; hooks < (argc > 4 && argv[4][0] ? 2 : 1); ++hooks) {
+    api->set_property(sid, "nova_hooks", hooks ? argv[4] : ""); api->set_property(sid, "nova_plugins_gen", hooks ? "2" : "1");
+    const std::string tag = hooks ? "hooks_" : "plain_";
+    auto on_fan = [&](const std::string& name) {  // 选中「饭」，第一页先列「饭」的同音字
+      Block f = focus_of(tree());
+      expect((tag + name).c_str(), f.from == 4 && has_k(f, 2) && !f.alts.empty() && f.alts[0].from == 6 && prop("nova_cursor") == "8", show(f));
+    };
+    type9("vswuiifj"); shift_tab9(); shift_tab9(); shift_tab9(); on_fan("last_char");
+    // 停顿计时器的 F20 不是点击，不能把选字翻回整块。
+    api->set_property(sid, "nova_idle_fired", "1"); key(0xffd1); on_fan("idle_refresh_keeps_char");
+    // 分不出字的块按 Shift+Tab 不动：单字块、打错键的原样字母块、英文块。
+    auto stays = [&](const std::string& name, const std::string& cursor, char flag) {
+      const std::string before = dump(tree()), at = prop("nova_cursor");
+      shift_tab9();
+      expect((tag + name).c_str(), at == cursor && prop("nova_cursor") == at && prop("nova_char_at").empty() && dump(tree()) == before
+             && tree().back().flags.find(flag) != std::string::npos, "cursor " + at + " -> " + prop("nova_cursor") + " " + dump(tree()));
+    };
+    // 末尾是错键块：Shift+Tab 先选最后一个真正的词；用 Tab 走到错键块上再按，不动。
+    type9("womfyshgithubdek"); shift_tab9();
+    { Block f = focus_of(tree()); expect((tag + "shift_tab_skips_typo_tail").c_str(), f.from == 4 && f.to == 8 && prop("nova_cursor") == "8", dump(tree())); }
+    key(0xff09); stays("typo_block_stays", "16", 't');
+    type9("wogithub"); key(0xff09); stays("single_char_block_stays", "2", 't');
+    api->set_option(sid, "english", True);
+    type9("githubhfhk"); stays("english_block_stays", "", 'e');
+    api->set_option(sid, "english", False);
+    // 橙色块：选中整词时列表里有模型的改法；选中一个字时不插整词到第一项。
+    type9("erqxyjujqmdrlxhevsyhdrlxzlhlyiihfayu");
+    Block orange; for (auto& b : tree()) if (b.from == 4) orange = b;
+    key(0xff09); key(0xff09);
+    Block whole = focus_of(tree());
+    shift_tab9();
+    Block ch = focus_of(tree());
+    expect((tag + "orange_char_first").c_str(), orange.flags.find('u') != std::string::npos && whole.from == 4 && whole.flags.find('k') == std::string::npos
+           && has_k(ch, 1) && !ch.alts.empty() && ch.alts[0].from == 4 && ch.alts[0].to == 6, show(orange) + "| " + show(whole) + "| " + show(ch));
+  }
   api->destroy_session(sid); api->finalize();
   if (failures) { std::printf("FAILED %d\n", failures); return 1; }
   std::printf("ALL focus-advance checks PASSED\n");
@@ -244,4 +333,10 @@ int main(int argc, char** argv) {
 }
 EOF
 clang++ -std=c++17 -O2 "$T/t.cc" -I"$ROOT" -L"$FW" -lrime.1 -Wl,-rpath,"$FW" -o "$T/t"
-(cd "$APP/Contents/MacOS" && "$T/t" "$T/shared" "$T/user" "$T/log")
+# 全开市场的增强钩子再验一遍第 9 节；没有 nova-plugins 仓库时只验不开插件的。
+PLUGINS_REPO="${NOVA_PLUGINS_DIR:-$ROOT/../nova-plugins/plugins}"
+HOOKS=""
+for id in sp-jianpin sp-typo-adjacent sp-typo-swap abbrev-memory last-word-alts idle-reveal emoji-suggest; do
+  if [ -d "$PLUGINS_REPO/$id" ]; then HOOKS+="$PLUGINS_REPO/$id/"$'\n'; fi
+done
+(cd "$APP/Contents/MacOS" && "$T/t" "$T/shared" "$T/user" "$T/log" "$HOOKS")

@@ -809,6 +809,7 @@ end
 
 -- 拼音光标移到 r。focused=false 时回到末尾、没有焦点。移动光标时备选回到第一页。
 local function set_raw_cursor(ctx, units, r, focused)
+    ctx:set_property("nova_char_at", "")
     if focused then
         local c = code_cursor(units, r)
         ctx:set_property("nova_cursor", tostring(c))
@@ -1191,6 +1192,7 @@ local function func(key, env)
         if not click then return 2 end
         ctx:set_property("nova_qp_click", "")
         set_raw_cursor(ctx, units, math.min(math.max(0, click), raw_length), true)
+        tree_keys.mark_char(ctx)
         ctx:refresh_non_confirmed_composition()
         return 1
     end
@@ -1283,6 +1285,8 @@ local function func(key, env)
                 set_raw_cursor(ctx, units, target, true)
             end
         end
+        -- 逐个字母、按音节移动选中的是光标前那个字，停在词块末尾时也是（见 nova_tree_keys 的 mark_char）。
+        tree_keys.mark_char(ctx)
         ctx:refresh_non_confirmed_composition()
         return 1
     end

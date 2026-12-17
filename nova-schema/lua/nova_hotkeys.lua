@@ -2,10 +2,11 @@
 -- 四个动作，每个从一小组预设里选一种：
 --   letter   光标逐个字母移动        plain（←/→，默认）、alt（Option/Alt+←/→）、ctrl（Ctrl+←/→）、shift（Shift+←/→）
 --   syllable 光标按音节跳            plain、alt、ctrl、shift；默认 alt 和 ctrl 都认（Mac 用 Option，Windows 用 Ctrl）
---   focus    换焦点词块（往后/往前） tab（Tab/Shift+Tab，默认）、shift、alt、ctrl、plain
+--   focus    换焦点词块（往后/往前） tab（Tab，只往后，默认）、shift、alt、ctrl、plain
 --   resize   伸缩焦点块（让出/并进） brackets（[ ]，默认）、comma（, .）、shift
 -- 前端（Mac NovaSettings.swift、Windows NovaOptions.h）把选中的预设设成 Rime 选项 kb_<动作>_<预设>，
 -- 同一动作的其余预设设成假；一个都没设时用默认。两个动作不会选到同一组键，前端负责；万一撞了，按上面的顺序先到先得。
+-- Shift+Tab 不归预设管：固定是在焦点块里逐个选字（动作 focus_char，见 nova_tree_keys 的 jump_char），插件绑了它才按插件。
 -- nova_quanpin（全拼、别家双拼的拼音光标）和 nova_tree_keys 都用这里判断按的是哪个动作。
 
 local LEFT, RIGHT = 0xff51, 0xff53
@@ -380,6 +381,7 @@ local function action(key, ctx)
         return binding.action, binding.step, class or "custom"
     end
     if not class then return nil end
+    if class == "tab" and step < 0 then return "focus_char", 1, class end
     for _, name in ipairs(ORDER) do
         if plugin_presets[name] == class then return name, step, class end
     end

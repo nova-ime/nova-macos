@@ -5532,10 +5532,11 @@ class NovaLmFilter : public rime::Filter {
         flags = kept + tail;
         // ...except that an orange block's first page starts with the model's alternative, the first
         // entry its column showed before the block was focused (= on the column focuses it). Not while
-        // ↓/↑ cycles (h): that list and its highlight come from nova_sentences.
+        // ↓/↑ cycles (h): that list and its highlight come from nova_sentences. Not while one character of the
+        // word is selected (k) either: digits change that character there, a whole-word entry does not belong first.
         const bool first_page = tail.find('p') == string::npos || tail.find("p1/") != string::npos;
         const string own = split(blk.fields[4], '\x1f')[0];
-        if (orange(blk) && first_page && tail.find('h') == string::npos && !blk.alt.empty() &&
+        if (orange(blk) && first_page && tail.find('h') == string::npos && tail.find('k') == string::npos && !blk.alt.empty() &&
             encode(blk.alt) != own) {
           const string alt = encode(blk.alt);
           bool listed = false;

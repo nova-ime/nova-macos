@@ -473,6 +473,8 @@ function M.keys(key, env)
 
     -- 支持 keymap 插件自定义动作（中英/标点/全角切换、上屏、焦点切换、选字、删词、Home/End、循环备选、翻页），在形码模式下全部生效。
     local hk_act, hk_step = hotkeys.action(key, ctx)
+    -- 形码的词块按码长切，不逐字选：Shift+Tab 仍是上一个词块。
+    if hk_act == "focus_char" then hk_act, hk_step = "focus", -1 end
     if hk_act == "toggle_ascii" and (ctx:is_composing() or idle_toggle_allowed(key)) then
         ctx:set_option("ascii_mode", not ctx:get_option("ascii_mode"))
         return 1

@@ -286,6 +286,10 @@ struct Laid {
     l = nova_ui_layout_create(&c, &s, FakeMeasure, nullptr, max_width, upward);
     v = nova_ui_layout_view(l);
   }
+  Laid(const NovaUIContent& c, const NovaUIStyle& s, double max_width, bool upward) {
+    l = nova_ui_layout_create(&c, &s, FakeMeasure, nullptr, max_width, upward);
+    v = nova_ui_layout_view(l);
+  }
   ~Laid() { nova_ui_layout_free(l); }
   const NovaUIRun* Run(const char* text) const {
     for (int i = 0; i < v->run_count; i++) if (std::strcmp(v->runs[i].text, text) == 0) return &v->runs[i];
@@ -441,8 +445,26 @@ static void TestLayoutOverviewAndPage() {
   }
   CHECK(pins == 3);
   int orange = 0;
-  for (int i = 0; i < L.v->box_count; i++) orange += L.v->boxes[i].color == NOVA_COLOR_ORANGE;
-  CHECK(orange == 2);  // 两个 o 块；备选格是 ALT_FILL
+  // 两个 o 块；备选格是 ALT_FILL。没有焦点时自动挂出的列，每格内侧有一圈词块颜色的虚线（厚 1 的小矩形）。
+  int cells = 0, dashes = 0;
+  for (int i = 0; i < L.v->box_count; i++) {
+    const NovaUIBox& b = L.v->boxes[i];
+    const bool dash = b.color == NOVA_COLOR_ORANGE && (b.rect.width == 1 || b.rect.height == 1);
+    orange += b.color == NOVA_COLOR_ORANGE && !dash;
+    dashes += dash;
+    cells += b.color == NOVA_COLOR_ALT_FILL;
+    if (!dash) continue;
+    bool inside = false;  // 虚线都在某个备选格里面，离边至少 2
+    for (int k = 0; k < L.v->hit_count; k++) {
+      const NovaUIHit& h = L.v->hits[k];
+      if (h.action != NOVA_ACTION_PIN) continue;
+      inside = inside || (b.rect.x >= h.rect.x + 2 && b.rect.y >= h.rect.y + 2 &&
+                          b.rect.x + b.rect.width <= h.rect.x + h.rect.width - 2 &&
+                          b.rect.y + b.rect.height <= h.rect.y + h.rect.height - 2);
+    }
+    CHECK(inside);
+  }
+  CHECK(orange == 2 && cells == 3 && dashes >= 3 * 8);
   // 橙块和后一块之间的连线用后一块的颜色
   CHECK(L.v->link_count == 3 && L.v->links[0].color == NOVA_COLOR_ORANGE && L.v->links[2].color == NOVA_COLOR_BLUE);
   nova_ui_tree_free(t);
@@ -461,6 +483,98 @@ static void TestLayoutOverviewAndPage() {
   for (int i = 0; i < P.v->box_count; i++) blue += P.v->boxes[i].color == NOVA_COLOR_BLUE;
   CHECK(blue == 1 && P.v->boxes[2].color == NOVA_COLOR_BLUE);  // 第二个备选
   nova_ui_tree_free(t);
+}
+
+// 选中词里的一个字（标记 k）：黄底上这个字反色；选中整块时没有；焦点块的备选格没有虚线。
+static void TestLayoutSelectedChar() {
+  auto black = [](const Laid& laid, NovaUIRect* rect) {
+    int n = 0;
+    for (int i = 0; i < laid.v->box_count; i++)
+      if (laid.v->boxes[i].color == NOVA_COLOR_BLACK) { n++; *rect = laid.v->boxes[i].rect; }
+    return n;
+  };
+  NovaUIRect r{};
+  {
+    std::string tree = Line("0fa0p1/2k2", 0, 4, "vswu", "中午", {"无", "五"});
+    NovaUITree* t = nova_ui_tree_parse(tree.c_str());
+    int count = 0;
+    CHECK(nova_ui_tree_blocks(t, &count)[0].selected_char == 2);
+    NovaUIContent c = ContentFromTree(t);
+    Laid L(c, 15, false, false, 900, false);
+    CHECK(black(L, &r) == 1);
+    CHECK_NEAR(r.x, 10 + 8 + 10 - 1);  // 词块 x + 留白 + 「中」的宽
+    CHECK_NEAR(r.width, 10 + 2);
+    const NovaUIRun* chip = L.Run("中午");
+    CHECK(chip && chip->hl_start == 1 && chip->hl_end == 2 && chip->hl_color == NOVA_COLOR_FOCUS &&
+          chip->color == NOVA_COLOR_BLACK);
+    int dashes = 0;
+    for (int i = 0; i < L.v->box_count; i++) dashes += L.v->boxes[i].rect.width == 1 || L.v->boxes[i].rect.height == 1;
+    CHECK(dashes == 0);
+    nova_ui_tree_free(t);
+  }
+  {
+    std::string tree = Line("0fa0", 0, 4, "vswu", "中午", {"重物"}) + Line("0a0k1", 4, 8, "iifj", "吃饭");
+    NovaUITree* t = nova_ui_tree_parse(tree.c_str());
+    int count = 0;
+    CHECK(nova_ui_tree_blocks(t, &count)[0].selected_char == 0 && nova_ui_tree_blocks(t, &count)[1].selected_char == 0);
+    NovaUIContent c = ContentFromTree(t);
+    Laid L(c, 15, false, false, 900, false);
+    CHECK(black(L, &r) == 0);
+    CHECK(L.Run("中午")->hl_start < 0);
+    nova_ui_tree_free(t);
+  }
+  {
+    // 扩展区的字占两个 UTF-16 码元；序号超出字数时不画。
+    std::string tree = Line("0fa0k2", 0, 4, "hkma", "𡚽吗");
+    NovaUITree* t = nova_ui_tree_parse(tree.c_str());
+    NovaUIContent c = ContentFromTree(t);
+    Laid L(c, 15, false, false, 900, false);
+    CHECK(L.Run("𡚽吗")->hl_start == 2 && L.Run("𡚽吗")->hl_end == 3);
+    nova_ui_tree_free(t);
+    tree = Line("0fa0k5", 0, 4, "vswu", "中午");
+    t = nova_ui_tree_parse(tree.c_str());
+    c = ContentFromTree(t);
+    Laid M(c, 15, false, false, 900, false);
+    CHECK(black(M, &r) == 0);
+    nova_ui_tree_free(t);
+  }
+  {
+    // shape/selected_char = underline：不反色（hl_start < 0），底部画 2pt 高 focus_text 下划线。
+    std::string tree = Line("0fa0k2", 0, 4, "vswu", "中午", {"无", "五"});
+    NovaUITree* t = nova_ui_tree_parse(tree.c_str());
+    NovaUIContent c = ContentFromTree(t);
+    NovaUIStyle s = {};
+    s.font_size = 15;
+    s.selected_char_style = NOVA_SELECTED_CHAR_UNDERLINE;
+    Laid L(c, s, 900, false);
+    CHECK(black(L, &r) == 1);
+    CHECK_NEAR(r.x, 10 + 8 + 10);
+    CHECK_NEAR(r.width, 10);
+    CHECK_NEAR(r.height, 2);
+    const NovaUIRun* chip = L.Run("中午");
+    CHECK(chip && chip->hl_start < 0 && chip->color == NOVA_COLOR_FOCUS_TEXT);
+    nova_ui_tree_free(t);
+  }
+  {
+    // shape/preview_alt = solid：预测列不画虚线；默认 dashed 会画虚线。
+    std::string tree = Line("0oa0", 0, 4, "vswu", "中午", {"重物"});
+    NovaUITree* t = nova_ui_tree_parse(tree.c_str());
+    NovaUIContent c = ContentFromTree(t);
+    auto count_dashes = [](const Laid& laid) {
+      int n = 0;
+      for (int i = 0; i < laid.v->box_count; i++)
+        n += laid.v->boxes[i].rect.width == 1 || laid.v->boxes[i].rect.height == 1;
+      return n;
+    };
+    Laid dashed(c, 15, false, false, 900, false);
+    CHECK(count_dashes(dashed) > 0);
+    NovaUIStyle s = {};
+    s.font_size = 15;
+    s.preview_alt_style = NOVA_PREVIEW_ALT_SOLID;
+    Laid solid(c, s, 900, false);
+    CHECK(count_dashes(solid) == 0);
+    nova_ui_tree_free(t);
+  }
 }
 
 static void TestLayoutLetters() {
@@ -494,7 +608,7 @@ static void TestLayoutLetters() {
     // 点字母：光标移到它后面（第 i 个字母 -> i+1）
     int cursors = 0;
     for (int i = 0; i < L.v->hit_count; i++) {
-      if (L.v->hits[i].action == NOVA_ACTION_CURSOR) CHECK(L.v->hits[i].value == ++cursors);
+      if (L.v->hits[i].action == NOVA_ACTION_LETTER) CHECK(L.v->hits[i].value == ++cursors);
     }
     CHECK(cursors == 4);
     CHECK_NEAR(L.v->hits[0].rect.y, 10);  // 往下长：字母行在最上面
@@ -503,7 +617,7 @@ static void TestLayoutLetters() {
     Laid L(c, 15, false, false, 900, true);  // 往上长：字母行在最下面（词块之后），上面多 6
     double letter_y = 0;
     for (int i = 0; i < L.v->hit_count; i++) {
-      if (L.v->hits[i].action == NOVA_ACTION_CURSOR) letter_y = L.v->hits[i].rect.y;
+      if (L.v->hits[i].action == NOVA_ACTION_LETTER) letter_y = L.v->hits[i].rect.y;
     }
     CHECK(letter_y > 10 + 24);
   }
@@ -628,6 +742,18 @@ static void TestTheme() {
   CHECK(!nova_ui_theme_set(t, "font/size", "abc"));
   CHECK(!nova_ui_theme_set(t, "appearance", "blue"));
   CHECK(nova_ui_theme_set(t, "appearance", "light"));
+  CHECK_STR(nova_ui_theme_get(t, "shape/selected_char"), "invert");
+  CHECK_STR(nova_ui_theme_get(t, "shape/preview_alt"), "dashed");
+  CHECK(!nova_ui_theme_set(t, "shape/selected_char", "glow"));
+  CHECK(nova_ui_theme_set(t, "shape/selected_char", "underline"));
+  CHECK_STR(nova_ui_theme_get(t, "shape/selected_char"), "underline");
+  CHECK(!nova_ui_theme_set(t, "shape/preview_alt", "dotted"));
+  CHECK(nova_ui_theme_set(t, "shape/preview_alt", "solid"));
+  CHECK_STR(nova_ui_theme_get(t, "shape/preview_alt"), "solid");
+  NovaUIStyle custom_s = {};
+  nova_ui_theme_style(t, &custom_s);
+  CHECK(custom_s.selected_char_style == NOVA_SELECTED_CHAR_UNDERLINE);
+  CHECK(custom_s.preview_alt_style == NOVA_PREVIEW_ALT_SOLID);
   CHECK(!nova_ui_theme_set(t, "nope", "1"));
   CHECK(nova_ui_theme_get(t, "nope") == nullptr);
   nova_ui_theme_free(t);
@@ -664,6 +790,9 @@ static void TestTheme() {
   CHECK(s.linear == 1);
   CHECK(s.chip_radius > 0 && s.chip_radius < 1e-6);  // 0 圆角是真的 0，不是「用默认」
   CHECK_NEAR(s.card_radius, 10);
+  // 旧主题没写新定语时自动走默认规则，不报错。
+  CHECK(s.selected_char_style == NOVA_SELECTED_CHAR_INVERT);
+  CHECK(s.preview_alt_style == NOVA_PREVIEW_ALT_DASHED);
   nova_ui_theme_free(t);
 
   // check：字看不清、两种词块颜色太像。
@@ -813,7 +942,7 @@ static void TestLetterBreaks() {
     double xs[4];
     int k = 0;
     for (int i = 0; i < L.v->hit_count; i++)
-      if (L.v->hits[i].action == NOVA_ACTION_CURSOR && k < 4) xs[k++] = L.v->hits[i].rect.x;
+      if (L.v->hits[i].action == NOVA_ACTION_LETTER && k < 4) xs[k++] = L.v->hits[i].rect.x;
     CHECK(k == 4);
     CHECK_NEAR(xs[1], 18 + 8);
     CHECK_NEAR(xs[2], 18 + 2 * 8 + 4);
@@ -887,7 +1016,7 @@ static void TestLongLettersAndPreeditWrap() {
     std::set<int> hit_ys;
     int cursor_hits = 0;
     for (int i = 0; i < L.v->hit_count; i++) {
-      if (L.v->hits[i].action == NOVA_ACTION_CURSOR) {
+      if (L.v->hits[i].action == NOVA_ACTION_LETTER) {
         cursor_hits++;
         hit_ys.insert(static_cast<int>(std::round(L.v->hits[i].rect.y)));
       }
@@ -969,6 +1098,7 @@ int main() {
   TestLayoutTree();
   TestRefinedBadge();
   TestLayoutOverviewAndPage();
+  TestLayoutSelectedChar();
   TestLayoutLetters();
   TestLetterBreaks();
   TestLongLettersAndPreeditWrap();

@@ -48,6 +48,12 @@ const Field kFields[] = {
      NOVA_COLOR_COUNT},
     {{"shape/chip_height", "形状", "词块高度", "词块高是字号的几倍", NOVA_THEME_NUMBER, 1.1, 2.5, 0.05, nullptr},
      NOVA_COLOR_COUNT},
+    {{"shape/selected_char", "形状", "单字选中", "invert 反色（焦点底字对调） / underline 下划线", NOVA_THEME_CHOICE, 0,
+      0, 0, "invert,underline"},
+     NOVA_COLOR_COUNT},
+    {{"shape/preview_alt", "形状", "预测候选列", "自动挂出的预测列样式：dashed 虚线框 / solid 无虚线",
+      NOVA_THEME_CHOICE, 0, 0, 0, "dashed,solid"},
+     NOVA_COLOR_COUNT},
     {{"colors/blue", "颜色", "普通词块", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_BLUE},
     {{"colors/purple", "颜色", "改过的词", "Nova 结合上下文改过的词", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
      NOVA_COLOR_PURPLE},
@@ -55,7 +61,7 @@ const Field kFields[] = {
     {{"colors/green", "颜色", "选过的词", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_GREEN},
     {{"colors/chip_text", "颜色", "词块上的字", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_CHIP_TEXT},
     {{"colors/focus", "颜色", "焦点词块", "也是字母行光标的颜色", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_FOCUS},
-    {{"colors/focus_text", "颜色", "焦点上的字", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_BLACK},
+    {{"colors/focus_text", "颜色", "焦点上的字", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_FOCUS_TEXT},
     {{"colors/alt_fill", "颜色", "备选格", "备选格、字母行的底色", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
      NOVA_COLOR_ALT_FILL},
     {{"colors/alt_hover", "颜色", "悬停的备选格", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_ALT_HOVER},
@@ -210,6 +216,8 @@ struct NovaUITheme {
     number["shape/column_gap"] = 12;
     number["shape/row_height"] = 1.5;
     number["shape/chip_height"] = 1.6;
+    text["shape/selected_char"] = "invert";
+    text["shape/preview_alt"] = "dashed";
   }
 
   // 返回 false 时不改。
@@ -403,6 +411,10 @@ void nova_ui_theme_style(const NovaUITheme* theme, NovaUIStyle* style) {
   style->column_gap = n.at("shape/column_gap");
   style->row_height = n.at("shape/row_height");
   style->chip_height = n.at("shape/chip_height");
+  style->selected_char_style =
+      theme->text.at("shape/selected_char") == "underline" ? NOVA_SELECTED_CHAR_UNDERLINE : NOVA_SELECTED_CHAR_INVERT;
+  style->preview_alt_style =
+      theme->text.at("shape/preview_alt") == "solid" ? NOVA_PREVIEW_ALT_SOLID : NOVA_PREVIEW_ALT_DASHED;
   // 0 表示默认值，主题里写 0 的圆角要真的是 0。
   if (style->card_radius == 0) style->card_radius = 1e-9;
   if (style->chip_radius == 0) style->chip_radius = 1e-9;
@@ -428,7 +440,7 @@ const char* nova_ui_theme_check(NovaUITheme* theme) {
   };
   for (NovaUIColor chip : {NOVA_COLOR_BLUE, NOVA_COLOR_PURPLE, NOVA_COLOR_ORANGE, NOVA_COLOR_GREEN})
     contrast(NOVA_COLOR_CHIP_TEXT, chip, 3);
-  contrast(NOVA_COLOR_BLACK, NOVA_COLOR_FOCUS, 4.5);
+  contrast(NOVA_COLOR_FOCUS_TEXT, NOVA_COLOR_FOCUS, 4.5);
   contrast(NOVA_COLOR_PRIMARY, NOVA_COLOR_ALT_FILL, 4.5);
   contrast(NOVA_COLOR_PRIMARY, NOVA_COLOR_CARD, 4.5);
   contrast(NOVA_COLOR_DIM, NOVA_COLOR_ALT_FILL, 3);

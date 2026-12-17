@@ -18,7 +18,7 @@
 | `links.qq` | QQ 群号。 |
 | `links.issues.mac` / `.win` | 各平台提 issue 的地址。 |
 | `keyNames` | 键名 → 显示的文字，如 `space` → `空格`。 |
-| `hotkeys` | 设置里可选的快捷键：`动作 → 预设 → {prev, next}`，值是按键写法（见下）。和 macOS 的 `NovaOptions.hotkeyActions`、`lua/nova_hotkeys.lua` 一致。 |
+| `hotkeys` | 设置里可选的快捷键：`动作 → 预设 → {prev, next}`，值是按键写法（见下）。和 macOS 的 `NovaOptions.hotkeyActions`、`lua/nova_hotkeys.lua` 一致。`char`（词内逐个选字）固定是 Shift+Tab，设置里没有，只用来显示；`focus` 的 `tab` 预设只有 `next` 是换词，`prev` 的 Shift+Tab 没选词时选最后一个词。 |
 | `hotkeyDefaults` | 用户没设过时每个动作用的预设。 |
 | `auxFallback` | 找不到辅助码插件的码表时用的码（自然码形码）。 |
 | `steps` | 步骤，按顺序显示。 |

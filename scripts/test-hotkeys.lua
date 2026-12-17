@@ -67,8 +67,8 @@ do
     check_action(make_key(LEFT, { alt = true }), ctx, "syllable", -1, "alt", "default alt+left")
     check_action(make_key(RIGHT, { ctrl = true }), ctx, "syllable", 1, "ctrl", "default ctrl+right")
     check_action(make_key(TAB), ctx, "focus", 1, "tab", "default tab")
-    check_action(make_key(TAB, { shift = true }), ctx, "focus", -1, "tab", "default shift+tab")
-    check_action(make_key(ISO_LEFT_TAB), ctx, "focus", -1, "tab", "default iso_left_tab")
+    check_action(make_key(TAB, { shift = true }), ctx, "focus_char", 1, "tab", "default shift+tab")
+    check_action(make_key(ISO_LEFT_TAB), ctx, "focus_char", 1, "tab", "default iso_left_tab")
     check_action(make_key(BRACKET_LEFT), ctx, "resize", -1, "brackets", "default [")
     check_action(make_key(BRACKET_RIGHT), ctx, "resize", 1, "brackets", "default ]")
     check_action(make_key(string.byte("h"), { ctrl = true }), ctx, nil, nil, nil, "default ctrl+h unbound")
@@ -104,6 +104,8 @@ bindings:
     check_action(make_key(RIGHT, { alt = true }), ctx, "focus", 1, "alt", "plugin focus: alt right")
     -- Tab is no longer focus when focus is overridden
     check_action(make_key(TAB), ctx, nil, 1, "tab", "plugin focus override disables tab")
+    -- Shift+Tab 选字不归预设管，换词键改成别的组也能用
+    check_action(make_key(TAB, { shift = true }), ctx, "focus_char", 1, "tab", "shift+tab stays with focus override")
     -- Explicit bindings take precedence over preset overrides
     check_action(make_key(LEFT, { alt = true }), ctx, "syllable", -1, "alt", "explicit binding beats preset")
     -- Custom bindings
