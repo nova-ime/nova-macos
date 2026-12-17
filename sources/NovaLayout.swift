@@ -143,9 +143,13 @@ struct NovaStyle {
   var showShare = false
 
   private(set) var font = NSFont.systemFont(ofSize: 15)
+  private(set) var latinFont: NSFont?
   private(set) var labelFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
   private(set) var shareFont = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular)
   private(set) var letterFont = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+  private var face = ""
+  private var latinFace = ""
+  private var monoFace = ""
 
   init(theme: NovaTheme = NovaTheme()) {
     self.theme = theme
@@ -154,14 +158,21 @@ struct NovaStyle {
 
   private mutating func updateFonts() {
     let size = CGFloat(Double(theme["font/size"]) ?? 15)
-    font = NovaThemes.font(faces: theme["font/face"], size: size, fallback: .systemFont(ofSize: size))
-    let mono = theme["font/mono"]
-    func monoFont(_ scale: CGFloat, _ fallback: NSFont) -> NSFont {
-      NovaThemes.font(faces: mono, size: round(size * scale), fallback: fallback)
+    let preeditSize = CGFloat(Double(theme["font/preedit_size"]) ?? 0)
+    face = theme["font/face"]
+    latinFace = theme["font/latin"]
+    monoFace = theme["font/mono"]
+    font = NovaThemes.font(faces: face, size: size, fallback: .systemFont(ofSize: size))
+    latinFont = (!latinFace.isEmpty && latinFace != face)
+      ? NovaThemes.font(faces: latinFace, size: size, fallback: font)
+      : nil
+    func monoFont(_ pt: CGFloat, _ fallback: NSFont) -> NSFont {
+      NovaThemes.font(faces: monoFace, size: pt, fallback: fallback)
     }
-    labelFont = monoFont(0.68, .monospacedDigitSystemFont(ofSize: round(size * 0.68), weight: .medium))
-    shareFont = monoFont(0.62, .monospacedDigitSystemFont(ofSize: round(size * 0.62), weight: .regular))
-    letterFont = monoFont(0.9, .monospacedSystemFont(ofSize: round(size * 0.9), weight: .regular))
+    labelFont = monoFont(round(size * 0.68), .monospacedDigitSystemFont(ofSize: round(size * 0.68), weight: .medium))
+    shareFont = monoFont(round(size * 0.62), .monospacedDigitSystemFont(ofSize: round(size * 0.62), weight: .regular))
+    let letterPt = preeditSize > 0 ? preeditSize : round(size * 0.9)
+    letterFont = monoFont(letterPt, .monospacedSystemFont(ofSize: letterPt, weight: .regular))
   }
 
   var cStyle: NovaUIStyle {
@@ -174,13 +185,60 @@ struct NovaStyle {
 
   func color(_ token: NovaUIColor) -> NSColor { theme.color(token) }
 
-  fileprivate func roleFont(_ role: NovaUIFont) -> NSFont {
-    switch role {
+  fileprivate func roleFont(_ role: NovaUIFont, size: CGFloat) -> NSFont {
+    let base: NSFont = switch role {
     case NOVA_FONT_LABEL: labelFont
     case NOVA_FONT_SHARE: shareFont
     case NOVA_FONT_LETTER: letterFont
     default: font
     }
+    if size <= 0 || abs(base.pointSize - size) < 0.01 { return base }
+    switch role {
+    case NOVA_FONT_LABEL:
+      return NovaThemes.font(faces: monoFace, size: size, fallback: .monospacedDigitSystemFont(ofSize: size, weight: .medium))
+    case NOVA_FONT_SHARE:
+      return NovaThemes.font(faces: monoFace, size: size, fallback: .monospacedDigitSystemFont(ofSize: size, weight: .regular))
+    case NOVA_FONT_LETTER:
+      return NovaThemes.font(faces: monoFace, size: size, fallback: .monospacedSystemFont(ofSize: size, weight: .regular))
+    default:
+      return NovaThemes.font(faces: face, size: size, fallback: .systemFont(ofSize: size))
+    }
+  }
+
+  private func latinFont(at size: CGFloat) -> NSFont? {
+    guard !latinFace.isEmpty && latinFace != face else { return nil }
+    if let cached = latinFont, size <= 0 || abs(cached.pointSize - size) < 0.01 { return cached }
+    return NovaThemes.font(faces: latinFace, size: size, fallback: roleFont(NOVA_FONT_BODY, size: size))
+  }
+
+  private static func isLatinUnit(_ c: UInt16) -> Bool {
+    (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A) || (c >= 0x30 && c <= 0x39)
+      || (c >= 0x00C0 && c <= 0x024F && c != 0x00D7 && c != 0x00F7)
+      || (c >= 0x1E00 && c <= 0x1EFF)
+  }
+
+  // 测量与绘制共用同一套 font/latin 范围切分，确保中英混排的点击与单字选框对齐。
+  fileprivate func attributedString(_ text: String, role: NovaUIFont, size: CGFloat, color: NSColor? = nil) -> NSMutableAttributedString {
+    var attrs: [NSAttributedString.Key: Any] = [.font: roleFont(role, size: size)]
+    if let color { attrs[.foregroundColor] = color }
+    let attributed = NSMutableAttributedString(string: text, attributes: attrs)
+    if role == NOVA_FONT_BODY, let latin = latinFont(at: size) {
+      let units = Array(text.utf16)
+      var i = 0
+      while i < units.count {
+        if !Self.isLatinUnit(units[i]) {
+          i += 1
+          continue
+        }
+        let start = i
+        i += 1
+        while i < units.count && (Self.isLatinUnit(units[i]) || (units[i] >= 0x0300 && units[i] <= 0x036F)) {
+          i += 1
+        }
+        attributed.addAttribute(.font, value: latin, range: NSRange(location: start, length: i - start))
+      }
+    }
+    return attributed
   }
 }
 
@@ -201,10 +259,10 @@ private final class NovaMeasurer {
   init(style: NovaStyle) { self.style = style }
 }
 
-private func novaMeasure(_ text: UnsafePointer<CChar>?, _ role: NovaUIFont, _ user: UnsafeMutableRawPointer?) -> Double {
+private func novaMeasureV2(_ text: UnsafePointer<CChar>?, _ role: NovaUIFont, _ fontSize: Double, _ user: UnsafeMutableRawPointer?) -> Double {
   guard let text, let user else { return 0 }
   let measurer = Unmanaged<NovaMeasurer>.fromOpaque(user).takeUnretainedValue()
-  let string = NSAttributedString(string: String(cString: text), attributes: [.font: measurer.style.roleFont(role)])
+  let string = measurer.style.attributedString(String(cString: text), role: role, size: CGFloat(fontSize))
   return Double(string.size().width)
 }
 
@@ -304,28 +362,39 @@ struct NovaLayout {
   let style: NovaStyle
 
   private(set) var size = NSSize.zero
-  // 只有普通列表和状态消息有底色；树直接浮在文字下方，没有边缘可以跳动。
+  // 只有普通列表和状态消息默认有底色；也可由 layout/backdrop 设为整窗或主词块行底板。
   private(set) var card = false
+  private(set) var backdropRect: NSRect?
+  private(set) var regions = NovaUIRegions()
   private(set) var links = [Box]()
   private(set) var boxes = [Box]()
   private(set) var runs = [Run]()
   private(set) var hits = [Hit]()
   let branches = NSBezierPath()
 
-  // 放在光标上方时，词块贴着光标，备选往上长。
+  // 放在光标上方时，词块贴着光标，备选往上长（除非主题固定编码行在上）。
   init(content: NovaContent, style: NovaStyle, maxWidth: CGFloat, upward: Bool) {
     self.style = style
     let source = NovaCContent(content)
-    var cStyle = style.cStyle
+    var options = NovaUILayoutOptions(linear: style.linear ? 1 : 0, show_share: style.showShare ? 1 : 0,
+                                      max_width: Double(maxWidth), upward: upward ? 1 : 0, font_scale: 1.0)
     let measurer = NovaMeasurer(style: style)
     let layout = source.withContent { pointer in
-      nova_ui_layout_create(pointer, &cStyle, novaMeasure, Unmanaged.passUnretained(measurer).toOpaque(), Double(maxWidth), upward ? 1 : 0)
+      nova_ui_layout_create_v2(pointer, style.theme.pointer, &options, novaMeasureV2, Unmanaged.passUnretained(measurer).toOpaque())
     }
     guard let layout, let view = nova_ui_layout_view(layout)?.pointee else { return }
     defer { nova_ui_layout_free(layout) }
     size = NSSize(width: view.width, height: view.height)
     card = view.card != 0
     func rect(_ rect: NovaUIRect) -> NSRect { NSRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height) }
+    if let r = nova_ui_layout_regions(layout)?.pointee {
+      regions = r
+      if r.has_backdrop != 0 {
+        backdropRect = rect(r.backdrop_rect)
+      }
+    } else if card {
+      backdropRect = NSRect(origin: .zero, size: size)
+    }
     func box(_ box: NovaUIBox) -> Box { Box(rect: rect(box.rect), radius: box.radius, color: style.color(box.color), token: box.color) }
     links = (0..<Int(view.link_count)).map { box(view.links[$0]) }
     boxes = (0..<Int(view.box_count)).map { box(view.boxes[$0]) }
@@ -343,8 +412,7 @@ struct NovaLayout {
     }
     runs = (0..<Int(view.run_count)).map { index in
       let run = view.runs[index]
-      let text = NSMutableAttributedString(string: String(cString: run.text),
-                                           attributes: [.font: style.roleFont(run.font), .foregroundColor: style.color(run.color)])
+      let text = style.attributedString(String(cString: run.text), role: run.font, size: CGFloat(run.font_size), color: style.color(run.color))
       if run.hl_start >= 0 {
         text.addAttribute(.foregroundColor, value: style.color(run.hl_color), range: NSRange(location: Int(run.hl_start), length: Int(run.hl_end - run.hl_start)))
       }

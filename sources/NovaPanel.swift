@@ -11,11 +11,24 @@ final class NovaView: NSView {
   var layoutResult: NovaLayout? {
     didSet { needsDisplay = true }
   }
+  var skinLayout: NovaSkinLayout? {
+    didSet { needsDisplay = true }
+  }
+  var contentOrigin = NSPoint.zero {
+    didSet { needsDisplay = true }
+  }
   var hovered: NovaLayout.Hit? {
     didSet { needsDisplay = true }
   }
 
   override var isFlipped: Bool { true }
+
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    guard let layout = layoutResult else { return nil }
+    let local = convert(point, from: superview)
+    let contentRect = NSRect(origin: contentOrigin, size: layout.size)
+    return contentRect.contains(local) ? self : nil
+  }
 
   override func updateTrackingAreas() {
     super.updateTrackingAreas()
@@ -25,9 +38,14 @@ final class NovaView: NSView {
 
   override func draw(_ dirtyRect: NSRect) {
     guard let layout = layoutResult else { return }
-    if layout.card {
+    guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+    ctx.saveGState()
+    ctx.translateBy(x: contentOrigin.x, y: contentOrigin.y)
+    if let skin = skinLayout {
+      skin.draw(in: ctx, contentOrigin: contentOrigin, backingScale: window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+    } else if let backdrop = layout.backdropRect {
       layout.style.color(NOVA_COLOR_CARD).setFill()
-      NSBezierPath(roundedRect: bounds, xRadius: layout.cornerRadius, yRadius: layout.cornerRadius).fill()
+      NSBezierPath(roundedRect: backdrop, xRadius: layout.cornerRadius, yRadius: layout.cornerRadius).fill()
     }
     for link in layout.links {
       link.color.setFill()
@@ -42,8 +60,9 @@ final class NovaView: NSView {
     }
     for run in layout.runs {
       // 不带 usesLineFragmentOrigin 时，原点就是基线，字体回退不会让行之间错位。
-      run.string.draw(with: NSRect(x: run.x, y: run.baseline, width: bounds.width, height: 0), options: [])
+      run.string.draw(with: NSRect(x: run.x, y: run.baseline, width: layout.size.width, height: 0), options: [])
     }
+    ctx.restoreGState()
   }
 }
 
@@ -53,11 +72,13 @@ final class NovaPanel: NSPanel {
 
   private let view = NovaView()
   private let indicator = NovaIndicator()
+  private let skinController = NovaSkinController()
   private var style = NovaStyle()
   private var statusMessage = ""
   private var statusTimer: Timer?
   private var statusType = "mix"
   private var pressed: NovaAction?
+  private var pendingSkinRefresh = false
   private var scrollDelta: CGFloat = 0
   private var shown: NovaContent?
   // 一次输入期间面板的位置固定，输入结束才重新定位。
@@ -152,7 +173,12 @@ final class NovaPanel: NSPanel {
     statusTimer = nil
     shown = nil
     anchor = nil
+    pendingSkinRefresh = false
     view.hovered = nil
+    view.layoutResult = nil
+    view.skinLayout = nil
+    view.contentOrigin = .zero
+    skinController.scheduleBlankRetention()
     orderOut(nil)
   }
 
@@ -165,6 +191,10 @@ final class NovaPanel: NSPanel {
         perform(pressed)
       }
       pressed = nil
+      if pendingSkinRefresh, isVisible, let content = shown {
+        pendingSkinRefresh = false
+        show(content, preserveHover: true)
+      }
     case .mouseEntered:
       acceptsMouseMovedEvents = true
     case .mouseExited:
@@ -184,7 +214,8 @@ final class NovaPanel: NSPanel {
 
 private extension NovaPanel {
   func hit(at event: NSEvent) -> NovaLayout.Hit? {
-    let point = view.convert(event.locationInWindow, from: nil)
+    let raw = view.convert(event.locationInWindow, from: nil)
+    let point = NSPoint(x: raw.x - view.contentOrigin.x, y: raw.y - view.contentOrigin.y)
     return view.layoutResult?.hits.first { $0.rect.contains(point) }
   }
 
@@ -263,7 +294,16 @@ private extension NovaPanel {
     return result
   }
 
-  func show(_ content: NovaContent) {
+  func handleSkinReady() {
+    guard isVisible, let content = shown else { return }
+    if pressed != nil {
+      pendingSkinRefresh = true
+      return
+    }
+    show(content, preserveHover: true)
+  }
+
+  func show(_ content: NovaContent, preserveHover: Bool = false) {
     // 用 visibleFrame 避开 Dock 和菜单栏。
     let display = NSScreen.screens.first { $0.frame.contains(position.origin) } ?? NSScreen.main
     let screen = display?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -274,12 +314,32 @@ private extension NovaPanel {
     }
     let anchor = currentAnchor(screen: screen)
     let layout = NovaLayout(content: content, style: style, maxWidth: anchor.maxWidth, upward: anchor.upward)
+    let skinAsset = skinController.asset(for: style.theme.skinThemePath) { [weak self] in
+      self?.handleSkinReady()
+    }
+    let skinLayout = skinAsset?.arrange(regions: layout.regions)
+
+    // 先按原始内容定位，再按屏幕工作区裁剪外扩边距，保证文字与点击热区始终不动。
+    let contentX = anchor.left
+    let contentY = anchor.upward ? anchor.edgeY : anchor.edgeY - layout.size.height
+    let rawExtra = skinLayout?.extra ?? NSEdgeInsets()
+    let extraLeft = max(0, min(rawExtra.left, contentX - screen.minX))
+    let extraRight = max(0, min(rawExtra.right, screen.maxX - (contentX + layout.size.width)))
+    let extraBottom = max(0, min(rawExtra.bottom, contentY - screen.minY))
+    let extraTop = max(0, min(rawExtra.top, screen.maxY - (contentY + layout.size.height)))
+
+    view.contentOrigin = NSPoint(x: extraLeft, y: extraTop)
+    view.skinLayout = skinLayout
     view.layoutResult = layout
-    view.hovered = nil
+    if !preserveHover {
+      view.hovered = nil
+    }
     shown = content
 
-    let originY = anchor.upward ? anchor.edgeY : anchor.edgeY - layout.size.height
-    setFrame(NSRect(x: anchor.left, y: originY, width: layout.size.width, height: layout.size.height), display: true)
+    let frame = NSRect(x: contentX - extraLeft, y: contentY - extraBottom,
+                       width: layout.size.width + extraLeft + extraRight,
+                       height: layout.size.height + extraTop + extraBottom)
+    setFrame(frame, display: true)
     orderFront(nil)
   }
 }

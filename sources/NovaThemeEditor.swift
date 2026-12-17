@@ -25,6 +25,7 @@ enum NovaThemeSample {
     var content = NovaContent()
     content.blocks = NovaBlock.parse(tree: lines.map { $0.joined(separator: "\t") + "\n" }.joined())
     content.letters = "womfmktmqugsyrsjbu"
+    content.letterBreaks = [2, 4, 6, 8, 10, 12, 14, 16]
     content.cursor = 18
     return content
   }
@@ -64,16 +65,29 @@ final class NovaPreviewCard: NSView {
 
   func update(_ theme: NovaTheme) {
     let style = NovaStyle(theme: theme)
-    tree.layoutResult = NovaLayout(content: NovaThemeSample.tree, style: style, maxWidth: 520, upward: false)
-    list.layoutResult = NovaLayout(content: NovaThemeSample.list, style: style, maxWidth: 520, upward: false)
+    let skinAsset = theme.skinThemePath.flatMap { NovaSkinAsset.loadVerified(themePath: $0) }
+    func apply(_ target: NovaView, _ layout: NovaLayout) {
+      let skin = skinAsset?.arrange(regions: layout.regions)
+      let extra = skin?.extra ?? NSEdgeInsets()
+      target.contentOrigin = NSPoint(x: extra.left, y: extra.top)
+      target.skinLayout = skin
+      target.layoutResult = layout
+    }
+    apply(tree, NovaLayout(content: NovaThemeSample.tree, style: style, maxWidth: 520, upward: false))
+    apply(list, NovaLayout(content: NovaThemeSample.list, style: style, maxWidth: 520, upward: false))
     dark = theme.dark
     invalidateIntrinsicContentSize()
     needsLayout = true
     needsDisplay = true
   }
 
-  private var treeSize: NSSize { tree.layoutResult?.size ?? .zero }
-  private var listSize: NSSize { list.layoutResult?.size ?? .zero }
+  private func totalSize(_ target: NovaView) -> NSSize {
+    let base = target.layoutResult?.size ?? .zero
+    let extra = target.skinLayout?.extra ?? NSEdgeInsets()
+    return NSSize(width: base.width + extra.left + extra.right, height: base.height + extra.top + extra.bottom)
+  }
+  private var treeSize: NSSize { totalSize(tree) }
+  private var listSize: NSSize { totalSize(list) }
 
   override var intrinsicContentSize: NSSize {
     NSSize(width: NSView.noIntrinsicMetric, height: Self.padding * 3 + treeSize.height + listSize.height)
@@ -470,7 +484,7 @@ private final class NovaThemeFieldRow: NSStackView, NSMenuDelegate {
         let index = (control as? NSSegmentedControl)?.selectedSegment ?? -1
         if choices.indices.contains(index) { self?.set(choices[index]) }
       }
-      return NovaUI.fixedWidth(control, 160)
+      return NovaUI.fixedWidth(control, CGFloat(max(160, choices.count * 64)))
     case NOVA_THEME_COLOR:
       let well = NSColorWell()
       if #available(macOS 14.0, *) { well.supportsAlpha = false }
@@ -527,6 +541,18 @@ private final class NovaThemeFieldRow: NSStackView, NSMenuDelegate {
     switch choice {
     case "dark": "深色"
     case "light": "浅色"
+    case "auto": "自动"
+    case "panel": "整窗"
+    case "main_row": "主行"
+    case "top": "固定在上"
+    case "bar": "粗条"
+    case "line": "细线"
+    case "dot": "圆点"
+    case "none": "无"
+    case "rounded": "圆角"
+    case "square": "直角"
+    case "space": "空白"
+    case "apostrophe": "撇号"
     case "invert": "反色"
     case "underline": "下划线"
     case "dashed": "虚线框"

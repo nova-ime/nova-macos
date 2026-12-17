@@ -14,15 +14,24 @@ import AppKit
 // 一套主题。包着 nova-ui 的 NovaUITheme，改了之后要重新取颜色。
 final class NovaTheme {
   let pointer: OpaquePointer
+  // 仅当该主题来自带 skin.yaml 的主题插件时非空；普通纯文本主题为 nil，零额外开销。
+  let skinThemePath: String?
 
-  init(_ pointer: OpaquePointer) { self.pointer = pointer }
-  convenience init() { self.init(nova_ui_theme_new()) }
+  init(_ pointer: OpaquePointer, skinThemePath: String? = nil) {
+    self.pointer = pointer
+    self.skinThemePath = skinThemePath
+  }
+  convenience init() { self.init(nova_ui_theme_new(), skinThemePath: nil) }
   deinit { nova_ui_theme_free(pointer) }
 
-  static func load(path: String) -> NovaTheme? { nova_ui_theme_load(path).map(NovaTheme.init) }
-  static func parse(_ yaml: String) -> NovaTheme? { nova_ui_theme_parse(yaml).map(NovaTheme.init) }
+  static func load(path: String) -> NovaTheme? {
+    guard let ptr = nova_ui_theme_load(path) else { return nil }
+    let skinPath = NovaSkinAsset.hasSkinFile(themePath: path) ? path : nil
+    return NovaTheme(ptr, skinThemePath: skinPath)
+  }
+  static func parse(_ yaml: String) -> NovaTheme? { nova_ui_theme_parse(yaml).map { NovaTheme($0) } }
 
-  func copy() -> NovaTheme { NovaTheme(nova_ui_theme_copy(pointer)) }
+  func copy() -> NovaTheme { NovaTheme(nova_ui_theme_copy(pointer), skinThemePath: nil) }
 
   subscript(key: String) -> String {
     get { nova_ui_theme_get(pointer, key).map { String(cString: $0) } ?? "" }

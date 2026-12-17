@@ -8,6 +8,7 @@
 #import <rime_api_stdbool.h>
 #import <rime/key_table.h>
 #import "../nova-ui/include/nova_ui.h"
+#import "../nova-ui/include/nova_skin.h"
 #import "../nova-ui/include/nova_ui_rime.h"
 
 // Safely queries selectedRange() on an IMKTextInput proxy without letting third-party
