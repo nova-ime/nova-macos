@@ -153,6 +153,7 @@ int main(int argc, char** argv) {
     }
     expect("whole_block_no_tail_chars", tail_chars == 0, "tail_chars=" + std::to_string(tail_chars));
     expect("whole_block_has_head_chars", head_chars >= 10, "head_chars=" + std::to_string(head_chars));
+    expect("whole_block_capped_no_rare_flood", seen.size() <= 36, "total_alts=" + std::to_string(seen.size()));
     expect("whole_block_has_current_first", has_current_first, has_current_first ? "has 鲜" : "missing 鲜");
     expect("whole_block_no_dup_alts", dups == 0, "dups=" + std::to_string(dups));
     // 翻到第 2 页并实际选中一个首音节单字（0-2）：应拆成 2 块，焦点推进到 [2,4) 块尾且消费 nova_focus_next。

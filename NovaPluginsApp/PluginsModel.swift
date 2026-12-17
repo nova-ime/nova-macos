@@ -478,7 +478,6 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
                                      completion: @escaping (Bool) -> Void) {
     let builtins = installedPlugins.filter(\.builtin)
     let version = config.novaVersion
-    let wasUserInstalled = installedPlugins.contains { !$0.builtin && $0.usable && $0.id == sourceURL.deletingPathExtension().lastPathComponent }
 
     workQueue.async { [weak self] in
       guard let self else { return }
@@ -509,7 +508,7 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
       DispatchQueue.main.async {
         switch stageResult {
         case .success(let staged):
-          let isUpdate = wasUserInstalled || self.installedPlugins.contains { !$0.builtin && $0.id == staged.id }
+          let isUpdate = self.installedPlugins.contains { !$0.builtin && $0.id == staged.id }
           if staged.type == "model" && !skipModelConfirm {
             self.confirmModelImport(staged, isUpdate: isUpdate, fromMarket: fromMarket, completion: completion)
           } else {

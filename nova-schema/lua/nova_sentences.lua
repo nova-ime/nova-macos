@@ -475,7 +475,10 @@ local function words_from(env, tokens, first)
             end
         end
     end
-    -- 词库插件（type: dict）：合并用户启用的专业/自定义词库，按音节段参与整句解码。
+    -- 词库插件（type: dict）：
+    --   - boost（小词库或用户手动开启优先）：提权排前，直接参与首句解码。
+    --   - fallback（大词库默认）：仅作备选与补空，不抢主词库首位，不污染单字；
+    --     由 dict_sentences 送入语言模型按上下文捞回，选过一次即进 nova_learned 常驻提权。
     if dicts.has_any() then
         local zrm = ""
         for i = first, last do
@@ -486,19 +489,37 @@ local function words_from(env, tokens, first)
             if extra then
                 local count = i - first + 1
                 local out = by_end[count]
+                local had_main = out ~= nil and #out > 0
                 if not out then out = {}; by_end[count] = out; seen[count] = {}; exact[count] = {} end
                 local top_score = out[1] and out[1][2] or 0
+                local tail_score = out[#out] and out[#out][2] or (math.log(math.max(1e-4, (count * 2) / math.max(1, length))) - 0.15)
+                local boost_head, fallback_added = {}, 0
                 for _, dw in ipairs(extra) do
-                    local bonus = math.min(2.0, math.log(1 + dw[2]) * 0.15)
-                    local score = top_score + 0.5 + bonus
-                    local item = seen[count][dw[1]]
-                    if item then
-                        if score > item[2] then item[2] = score end
-                    else
+                    if dw[3] then
+                        local bonus = math.min(2.0, math.log(1 + dw[2]) * 0.15)
+                        local score = top_score + 0.5 + bonus
+                        local item = seen[count][dw[1]]
+                        if item then
+                            if score > item[2] then item[2] = score end
+                        else
+                            local added = { dw[1], score }
+                            seen[count][dw[1]] = added
+                            exact[count][dw[1]] = true
+                            boost_head[#boost_head + 1] = added
+                        end
+                    elseif not (count == 1 and had_main) and not seen[count][dw[1]] and fallback_added < 4 then
+                        fallback_added = fallback_added + 1
+                        local score = (had_main and (tail_score - 0.05) or tail_score) - fallback_added * 0.001
                         local added = { dw[1], score }
+                        added.dict_fallback = true
                         seen[count][dw[1]] = added
                         exact[count][dw[1]] = true
-                        table.insert(out, 1, added)
+                        out[#out + 1] = added
+                    end
+                end
+                if #boost_head > 0 then
+                    for idx = #boost_head, 1, -1 do
+                        table.insert(out, 1, boost_head[idx])
                     end
                 end
             end
@@ -600,6 +621,43 @@ local function fuzzy_sentences(env, tokens, beam)
     return fuzzy_paths[n] or {}
 end
 
+-- 仅用于 fallback 大词库的次选整句补充：分离「不含 fallback 词库词」与「至少用过一次 fallback 词库词」的路径，
+-- 避免主词库高频词把二次元/专名词挤出 EXTRA 列表，让下游 BPE / 逐字模型可以按上下文捞回首选。
+local function dict_sentences(env, tokens, beam)
+    local n = #tokens
+    local b = beam or 4
+    local pending_plain, pending_dict = {}, {}
+    for i = 1, n do pending_plain[i], pending_dict[i] = {}, {} end
+    local plain_paths = { [0] = { { "", 0 } } }
+    local dict_paths = {}
+    for first = 1, n do
+        local p_starts, d_starts = plain_paths[first - 1], dict_paths[first - 1]
+        if p_starts or d_starts then
+            for length, words in pairs(words_from(env, tokens, first)) do
+                local target = first + length - 1
+                local pb, db = pending_plain[target], pending_dict[target]
+                for _, word in ipairs(words) do
+                    local is_fb = word.dict_fallback == true
+                    if p_starts then
+                        local bucket = is_fb and db or pb
+                        for _, path in ipairs(p_starts) do
+                            bucket[#bucket + 1] = { path[1] .. word[1], path[2] + word[2] - env.word_penalty }
+                        end
+                    end
+                    if d_starts then
+                        for _, path in ipairs(d_starts) do
+                            db[#db + 1] = { path[1] .. word[1], path[2] + word[2] - env.word_penalty }
+                        end
+                    end
+                end
+            end
+        end
+        if #pending_plain[first] > 0 then plain_paths[first] = best_paths(pending_plain[first], b) end
+        if #pending_dict[first] > 0 then dict_paths[first] = best_paths(pending_dict[first], b) end
+    end
+    return dict_paths[n] or {}
+end
+
 
 -- 树状候选 ----------------------------------------------------------------
 -- nova_tree 属性：每块一行，`标记\t起\t止\t键\t文字\t备选...`，起止是段内字节偏移。
@@ -668,7 +726,7 @@ end
 local function decode(env, tokens, first, last)
     local key = table.concat(tokens, "", first, last)
     local want = last - first + 1
-    local fuzzy = fuzzy_readable(env, tokens, first, last) or dicts.matches_tokens(tokens, MAX_WORD_SYLLABLES, first, last)
+    local fuzzy = fuzzy_readable(env, tokens, first, last) or dicts.matches_boost_tokens(tokens, MAX_WORD_SYLLABLES, first, last)
     if not fuzzy then
         local text = translated(env, key, want)
         if text then return text end
@@ -687,7 +745,7 @@ end
 local function decode_after(env, tokens, first, last, prefix)
     local key = table.concat(tokens, "", first, last)
     local want = last - first + 1
-    local fuzzy = fuzzy_readable(env, tokens, first, last) or dicts.matches_tokens(tokens, MAX_WORD_SYLLABLES, first, last)
+    local fuzzy = fuzzy_readable(env, tokens, first, last) or dicts.matches_boost_tokens(tokens, MAX_WORD_SYLLABLES, first, last)
     if not fuzzy then
         local text = translated(env, key, want, prefix, 100)
         if text then return text:sub(#prefix + 1) end
@@ -1295,6 +1353,32 @@ local function span_words(env, key, want, limit)
             end
         end
     end
+    if want >= 2 and dicts.has_any() then
+        local extra = dicts.lookup(key)
+        if extra then
+            local boost_extra, fb_extra = {}, {}
+            for _, dw in ipairs(extra) do
+                if utf8.len(dw[1]) == want and not seen[dw[1]] then
+                    seen[dw[1]] = true
+                    if dw[3] then
+                        boost_extra[#boost_extra + 1] = dw[1]
+                    else
+                        fb_extra[#fb_extra + 1] = dw[1]
+                    end
+                end
+            end
+            if #boost_extra > 0 then
+                for i = #boost_extra, 1, -1 do table.insert(words, 1, boost_extra[i]) end
+            end
+            for _, text in ipairs(fb_extra) do
+                if limit and #words >= limit then break end
+                words[#words + 1] = text
+            end
+            if limit then
+                while #words > limit do table.remove(words) end
+            end
+        end
+    end
     -- 学到的词（nova_learned）按位置规则排进来，和 words_from 一样，见 learned_order。
     local list = want >= 2 and learned.has_any() and code_tokens(key)
     local order, orig = nil, nil
@@ -1331,12 +1415,15 @@ local function all_alternatives(env, tokens, offsets, block, cursor_syllable, wh
         end
     end
     local length = block.last - block.first + 1
-    local function more_chars(k)
+    local function more_chars(k, cap)
         if not (k and length > 1) then return end
         local current = char_sub(block.text, k - block.first + 1, k - block.first + 1)
         local allow_current = k < block.last
         local from, to = offsets[k], offsets[k] + #tokens[k]
-        for _, text in ipairs(span_words(env, tokens[k], 1)) do
+        local limit = cap or math.huge
+        local list = cap and span_words(env, tokens[k], 1, cap) or span_words(env, tokens[k], 1)
+        for _, text in ipairs(list) do
+            if #result >= limit then break end
             if (allow_current or text ~= current) and text ~= block.text then
                 local id = text .. ":" .. from
                 if not seen[id] then
@@ -1346,8 +1433,9 @@ local function all_alternatives(env, tokens, offsets, block, cursor_syllable, wh
             end
         end
         if allow_current and current ~= "" and not seen[current .. ":" .. from] then
+            local item = { text = current, from = from, to = to }
             seen[current .. ":" .. from] = true
-            result[#result + 1] = { text = current, from = from, to = to }
+            if #result >= limit then result[limit] = item else result[#result + 1] = item end
         end
     end
     local same_limit = nil
@@ -1360,8 +1448,8 @@ local function all_alternatives(env, tokens, offsets, block, cursor_syllable, wh
         more(block.last, nil, same_len, #result + PAGE_LIMIT)
     else
         more(block.last, nil, same_len, PAGE_LIMIT - WHOLE_CHAR_RESERVE)
-        more_chars(block.first)
-        more(block.last, nil, same_len, #result + PAGE_LIMIT)
+        more_chars(block.first, PAGE_LIMIT)
+        more(block.last, nil, same_len, PAGE_LIMIT)
     end
     return result
 end
@@ -1566,8 +1654,9 @@ local function serialize(env, blocks, tokens, offsets, focus, ages, cursor_sylla
         if block.overview then flags = flags .. "o" end
         if block.uncertain then flags = flags .. "u" end
         if block.frozen then flags = flags .. "s" end
-        -- 块的文字是学到的词（nova_learned，没被退回）或来自启用的词库插件（nova_dicts）：nova_lm_filter 不改它。
-        if learned.active(plain_code(tokens, block.first, block.last) or "", block.text) or dicts.has_word(block.text) then
+        -- 块的文字是学到的词（nova_learned，没被退回）或来自 boost 优先小词库（dicts.has_boost_word）：nova_lm_filter 保护它；
+        -- fallback 大词库（默认）不贴 w 硬保护，交给语言模型结合上下文自由决定是否保留或纠偏。
+        if learned.active(plain_code(tokens, block.first, block.last) or "", block.text) or dicts.has_boost_word(block.text) then
             flags = flags .. "w"
         end
         local from, to = offsets[block.first], offsets[block.last] + #tokens[block.last]
@@ -1898,7 +1987,7 @@ local function build_tree(env, tokens, seg, cand, stop, partial)
             if (tonumber(block.to) or tail_from) < tail_from then keep[#keep + 1] = block end
         end
     end
-    local dict_hit = dicts.matches_tokens(tokens, MAX_WORD_SYLLABLES)
+    local dict_hit = dicts.matches_boost_tokens(tokens, MAX_WORD_SYLLABLES)
     local frozen = dict_hit and "" or frozen_lines(keep, same_input or stop ~= seg._end or tail_guess, open_from,
                                                    context:get_property("nova_bounds_used"), input)
     local pins = parse_pins(env, tokens, offsets, input, frozen)
@@ -2339,6 +2428,18 @@ local function func(input, env)
                         if added > before then
                             f_added = f_added + 1
                             if f_added >= 2 then break end
+                        end
+                    end
+                end
+                if #tokens >= 2 and not partial and not has_aux(context.input:sub(seg._start + 1, stop))
+                    and dicts.has_fallback() and dicts.matches_fallback_tokens(tokens, MAX_WORD_SYLLABLES) then
+                    local d_added = 0
+                    for _, path in ipairs(dict_sentences(env, tokens, 4)) do
+                        local before = added
+                        emit_path(path[1])
+                        if added > before then
+                            d_added = d_added + 1
+                            if d_added >= 2 then break end
                         end
                     end
                 end

@@ -603,12 +603,17 @@ top kept_top 星雨
 path_missing no_userdb nova.userdb
 EOF
 
-# F. 关掉用户词库以后：自定义短语、词库插件照常；空格上屏 5 次候选不变、什么都不学；不生成 nova.userdb。
-mkdir -p "$TMP/user-f/nova_lm" "$TMP/dictplug"
+# F. 关掉用户词库以后：自定义短语、词库插件照常（小词库默认 boost，大词库默认 fallback 不污染日常首选）；空格上屏 5 次候选不变、什么都不学；不生成 nova.userdb。
+mkdir -p "$TMP/user-f/nova_lm" "$TMP/user-f/plugin_settings" "$TMP/dictplug" "$TMP/bigdict"
 touch "$TMP/user-f/nova_lm/debug.on"
 printf '%s' "$PATCH" > "$TMP/user-f/nova.custom.yaml"
 printf '测试短语\tubdk\n' > "$TMP/user-f/nova_phrases.txt"
 printf '切词器\tqie ci qi\n' > "$TMP/dictplug/words.tsv"
+{
+  printf '切词器\tqie ci qi\t99999\n'
+  printf '世杰\tshi jie\t99999\n'
+  awk 'BEGIN { for (i = 1; i <= 1005; i++) printf "大词条%d\tce shi\t10\n", i }'
+} > "$TMP/bigdict/words.tsv"
 run_case F "$TMP/user-f" << EOF
 file_has schema_user_dict_off build/nova.schema.yaml enable_user_dict: false
 reset
@@ -620,8 +625,19 @@ set nova_dicts $TMP/dictplug/
 keys qxciqi
 top dict_word 切词器
 keys {esc}
-set nova_dicts
 reset
+set nova_dicts $TMP/bigdict/
+set nova_plugins_gen 1
+keys uijx
+top bigdict_no_pollute_common 世界
+keys {esc}
+reset
+keys qxciqi
+top bigdict_fallback_no_hijack 切瓷器
+keys {esc}
+reset
+set nova_dicts
+set nova_plugins_gen 2
 keys qxciqi
 top dict_off 切瓷器
 keys {esc}
