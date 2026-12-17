@@ -23,6 +23,33 @@ struct BlockStore {
   std::vector<NovaUIChoice> alts;
 };
 
+// 供 layout.cc 读取的无副作用主题快照（不修改 const NovaUITheme*）。
+struct ResolvedThemeStyle {
+  double font_size = 15;
+  double preedit_size = 0;  // 0 表示跟随 font_size
+  double card_radius = 10;
+  double chip_radius = 6;
+  double edge = 10;
+  double chip_padding = 8;
+  double column_gap = 12;
+  double row_height = 1.5;
+  double chip_height = 1.6;
+  double preedit_gap = 6;
+  NovaUISelectedCharStyle selected_char_style = NOVA_SELECTED_CHAR_INVERT;
+  NovaUIPreviewAltStyle preview_alt_style = NOVA_PREVIEW_ALT_DASHED;
+  NovaUILayoutMode mode = NOVA_LAYOUT_SEGMENTED;
+  NovaUIBackdrop backdrop = NOVA_BACKDROP_AUTO;
+  NovaUIPreeditPosition preedit_position = NOVA_PREEDIT_AUTO;
+  NovaUIConnectorStyle connector = NOVA_CONNECTOR_BAR;
+  NovaUIBranchStyle branch = NOVA_BRANCH_ROUNDED;
+  NovaUIDividerStyle divider = NOVA_DIVIDER_NONE;
+  NovaUISyllableSeparator syllable_separator = NOVA_SYLLABLE_SPACE;
+  bool has_preedit_color = false;
+  bool has_connector_color = false;
+};
+
+void FillResolvedThemeStyle(const NovaUITheme* theme, ResolvedThemeStyle* out);
+
 }  // namespace nova
 
 struct NovaUITree {

@@ -62,15 +62,43 @@ ALLOWED_HOOK_POINTS = {
     "key", "translate", "filter", "commit", "idle",
     "on_key", "on_translate", "on_filter", "on_commit", "on_idle",
 }
-THEME_TOP_KEYS = {"version", "name", "author", "appearance", "font", "shape", "colors"}
+THEME_TOP_KEYS = {"version", "name", "author", "appearance", "font", "shape", "layout", "style", "colors"}
 THEME_SECTION_KEYS = {
-    "font": {"face", "mono", "size"},
-    "shape": {"card_radius", "chip_radius", "edge", "chip_padding", "column_gap", "row_height", "chip_height"},
+    "font": {"face", "latin", "mono", "size", "preedit_size"},
+    "shape": {
+        "card_radius", "chip_radius", "edge", "chip_padding", "column_gap",
+        "row_height", "chip_height", "selected_char", "preview_alt",
+    },
+    "layout": {
+        "mode", "backdrop", "preedit_position", "preedit_gap", "edge",
+        "column_gap", "row_height", "chip_height", "item_gap", "candidate_direction",
+    },
+    "style": {
+        "card_radius", "chip_radius", "chip_padding", "connector", "branch",
+        "divider", "syllable_separator", "selected_char", "preview_alt",
+        "candidate_container", "highlight", "label_format",
+    },
     "colors": {
         "blue", "purple", "orange", "green", "chip_text", "focus", "focus_text",
         "alt_fill", "alt_hover", "card", "text", "dim", "share", "branch",
+        "preedit", "divider", "connector",
     },
 }
+THEME_MAX_BYTES = 65536
+SKIN_MAX_BYTES = 16384
+SKIN_MAX_EDGE = 2048
+SKIN_MAX_PNG_BYTES = 8 * 1024 * 1024
+SKIN_MAX_PNG_PIXELS = 4194304
+SKIN_MAX_DECORATIONS = 16
+PREVIEW_MAX_BYTES = 2 * 1024 * 1024
+PREVIEW_MAX_PIXELS = 2097152
+SKIN_DECO_KEYS = {
+    "image", "side", "mode", "layer", "width", "x", "y", "opacity", "spacing", "count", "avoid",
+}
+SKIN_SIDES = {"left", "right", "top", "bottom"}
+SKIN_MODES = {"start", "center", "end", "repeat", "space-between", "stretch"}
+SKIN_SIDE_MODES = {"start", "center", "end"}
+SKIN_AVOIDS = {"none", "left", "right", "top", "bottom"}
 KEYMAP_NO_MOD_KEYS = {
     "left", "right", "up", "down",
     "home", "end",
@@ -517,7 +545,270 @@ def check_dict(m, data, syllables, errors, warnings):
         warnings.append(f"有 {unknown_syl} 条含非标准音节，加载时会跳过")
 
 
-def check_theme(data, errors):
+def parse_png_size(data):
+    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[8:16] != b"\x00\x00\x00\x0dIHDR":
+        return None
+    w = int.from_bytes(data[16:20], "big")
+    h = int.from_bytes(data[20:24], "big")
+    if w <= 0 or h <= 0:
+        return None
+    return (w, h)
+
+
+def parse_skin_int(raw, lo, hi):
+    s = scalar(raw)
+    if not s:
+        return None
+    if not re.fullmatch(r"-?[0-9]+", s, re.ASCII):
+        return None
+    if s.startswith("-") and lo >= 0:
+        return None
+    v = int(s)
+    if v < lo or v > hi:
+        return None
+    return v
+
+
+def parse_skin_insets(raw, hi):
+    s = ascii_trim(raw)
+    if len(s) < 2 or s[0] != "[" or s[-1] != "]":
+        return None
+    parts = split_flow_items(s[1:-1])
+    if len(parts) != 4:
+        return None
+    out = []
+    for p in parts:
+        v = parse_skin_int(p, 0, hi)
+        if v is None:
+            return None
+        out.append(v)
+    return out
+
+
+def parse_skin_inline_map(raw):
+    s = ascii_trim(raw)
+    if len(s) < 2 or s[0] != "{" or s[-1] != "}":
+        return None
+    inner = ascii_trim(s[1:-1])
+    if not inner:
+        return None
+    out = {}
+    for part in split_flow_items(inner):
+        if ":" not in part:
+            return None
+        k, v = part.split(":", 1)
+        key = scalar(k)
+        val = scalar(v)
+        if not key or key in out:
+            return None
+        out[key] = val
+    return out
+
+
+def is_png_name(name):
+    return len(name) >= 5 and name.lower().endswith(".png")
+
+
+def check_skin(data, files, errors):
+    referenced = set()
+    if len(data) > SKIN_MAX_BYTES:
+        errors.append("skin.yaml 太大（不能超过 16 KB）")
+        return referenced
+    before = len(errors)
+    lines = read_lines(data, "skin.yaml", errors)
+    if len(errors) > before:
+        return referenced
+    in_decorations = False
+    seen = set()
+    has_version = False
+    frame_name = ""
+    slice_vals = None
+    raw_decorations = []
+    too_many_decos = False
+    bad_deco_fmt = False
+    for line in lines:
+        raw = strip_comment(line)
+        s = ascii_trim(raw)
+        if not s:
+            continue
+        indent = len(raw) - len(raw.lstrip(" \t"))
+        if indent > 0:
+            if not in_decorations or not s.startswith("-"):
+                errors.append("skin.yaml 含有不合法的缩进行")
+                continue
+            item = ascii_trim(s[1:])
+            if len(raw_decorations) >= SKIN_MAX_DECORATIONS:
+                if not too_many_decos:
+                    errors.append("skin.yaml 的 decorations 不能超过 16 层")
+                    too_many_decos = True
+                continue
+            raw_decorations.append(item)
+            continue
+        in_decorations = False
+        if ":" not in s:
+            errors.append("skin.yaml 含有无法解析的行")
+            continue
+        k, v = s.split(":", 1)
+        key = scalar(k)
+        val = ascii_trim(v)
+        canonical = "frame_padding" if key == "padding" else ("wrap" if key == "layout" else key)
+        if canonical in seen:
+            errors.append(f"skin.yaml 含有重复字段：{key}")
+            continue
+        seen.add(canonical)
+        if key == "version":
+            if parse_skin_int(val, 1, 1) is None:
+                errors.append("skin.yaml 的 version 必须为 1")
+            else:
+                has_version = True
+        elif key == "wrap":
+            sv = scalar(val)
+            if sv not in ("panel", "main_row"):
+                errors.append("skin.yaml 的 wrap 只能是 panel 或 main_row")
+        elif key == "layout":
+            sv = scalar(val)
+            if sv not in ("classic", "layered"):
+                errors.append("skin.yaml 的 layout 只能是 classic 或 layered")
+        elif key == "frame":
+            fn = scalar(val)
+            if not is_png_name(fn):
+                errors.append("skin.yaml 的 frame 必须是 PNG 文件")
+            else:
+                frame_name = fn
+                referenced.add(fn)
+        elif key == "slice":
+            sv = parse_skin_insets(val, SKIN_MAX_EDGE)
+            if sv is None:
+                errors.append("skin.yaml 的 slice 应为 4 个 0 到 2048 的整数")
+            else:
+                slice_vals = sv
+        elif key in ("frame_padding", "padding"):
+            if parse_skin_insets(val, 256) is None:
+                errors.append("skin.yaml 的 frame_padding 应为 4 个 0 到 256 的整数")
+        elif key == "min_width":
+            if parse_skin_int(val, 0, SKIN_MAX_EDGE) is None:
+                errors.append("skin.yaml 的 min_width 应为 0 到 2048 的整数")
+        elif key == "frame_height":
+            if parse_skin_int(val, 0, SKIN_MAX_EDGE) is None:
+                errors.append("skin.yaml 的 frame_height 应为 0 到 2048 的整数")
+        elif key == "decorations":
+            if val == "":
+                in_decorations = True
+            elif val != "[]":
+                errors.append("skin.yaml 的 decorations 格式不对")
+        else:
+            errors.append(f"skin.yaml 含有未知字段：{key}")
+
+    if not has_version:
+        errors.append("skin.yaml 缺少 version")
+    if not frame_name:
+        errors.append("skin.yaml 缺少 frame")
+    if slice_vals is None:
+        errors.append("skin.yaml 缺少 slice")
+
+    deco_dims = []
+    missing_reported = set()
+    deco_dim_err = False
+    for raw_item in raw_decorations:
+        m = parse_skin_inline_map(raw_item)
+        if m is None:
+            if not bad_deco_fmt:
+                errors.append("skin.yaml 的 decorations 格式不对")
+                bad_deco_fmt = True
+            continue
+        for dk in sorted(m):
+            if dk not in SKIN_DECO_KEYS:
+                errors.append(f"skin.yaml 的 decorations 含有未知字段：{dk}")
+        img = m.get("image", "")
+        if not is_png_name(img):
+            errors.append("skin.yaml 的 decorations 缺少合法 PNG 图片")
+        else:
+            referenced.add(img)
+            if img not in files and img not in missing_reported:
+                errors.append(f"skin.yaml 引用的图片不在插件里：{img}")
+                missing_reported.add(img)
+        side = m.get("side", "")
+        if side not in SKIN_SIDES:
+            errors.append("skin.yaml 的 decorations 的 side 无效")
+        mode = m.get("mode", "center")
+        if mode not in SKIN_MODES or (side in ("left", "right") and mode not in SKIN_SIDE_MODES):
+            errors.append("skin.yaml 的 decorations 的 mode 无效")
+        layer = m.get("layer", "foreground")
+        if layer not in ("background", "foreground"):
+            errors.append("skin.yaml 的 decorations 的 layer 无效")
+        avoid = m.get("avoid", "none")
+        if avoid not in SKIN_AVOIDS:
+            errors.append("skin.yaml 的 decorations 的 avoid 无效")
+        dw = 0
+        num_ok = True
+        if "width" in m:
+            w = parse_skin_int(m["width"], 1, 512)
+            if w is None:
+                num_ok = False
+            else:
+                dw = w
+        if (
+            parse_skin_int(m.get("x", "0"), -512, 512) is None
+            or parse_skin_int(m.get("y", "0"), -512, 512) is None
+            or parse_skin_int(m.get("opacity", "100"), 0, 100) is None
+            or parse_skin_int(m.get("spacing", "64"), 4, 2048) is None
+            or parse_skin_int(m.get("count", "3"), 2, 64) is None
+        ):
+            num_ok = False
+        if not num_ok:
+            errors.append("skin.yaml 的 decorations 数值参数越界")
+        elif is_png_name(img):
+            deco_dims.append((img, dw))
+
+    if frame_name and frame_name not in files and frame_name not in missing_reported:
+        errors.append(f"skin.yaml 引用的图片不在插件里：{frame_name}")
+        missing_reported.add(frame_name)
+
+    png_sizes = {}
+    total_bytes = 0
+    total_pixels = 0
+    for name in sorted(referenced):
+        if name not in files:
+            continue
+        blob = files[name]
+        total_bytes += len(blob)
+        sz = parse_png_size(blob)
+        if sz is None:
+            errors.append(f"{name} 不是合法的 PNG 图片")
+            continue
+        w, h = sz
+        if w > SKIN_MAX_EDGE or h > SKIN_MAX_EDGE:
+            errors.append(f"{name} 尺寸超出限制（单边不能超过 2048 像素）")
+            continue
+        png_sizes[name] = (w, h)
+        total_pixels += w * h
+
+    if frame_name in png_sizes and slice_vals is not None:
+        fw, fh = png_sizes[frame_name]
+        if slice_vals[0] + slice_vals[2] >= fw or slice_vals[1] + slice_vals[3] >= fh:
+            errors.append("skin.yaml 的 slice 超出框体图片尺寸")
+
+    for img, dw in deco_dims:
+        if img not in png_sizes:
+            continue
+        iw, ih = png_sizes[img]
+        eff_w = dw if dw > 0 else iw
+        if eff_w > 512 or eff_w * ih > 512 * iw:
+            if not deco_dim_err:
+                errors.append("skin.yaml 的 decorations 渲染尺寸不能超过 512 像素")
+                deco_dim_err = True
+
+    if total_bytes > SKIN_MAX_PNG_BYTES:
+        errors.append("skin.yaml 引用的图片总大小不能超过 8 MB")
+    if total_pixels > SKIN_MAX_PNG_PIXELS:
+        errors.append("skin.yaml 引用的图片总像素不能超过 4194304 像素")
+    return referenced
+
+
+def check_theme(data, files, errors):
+    if len(data) > THEME_MAX_BYTES:
+        errors.append("theme.yaml 太大（不能超过 64 KB）")
+        return
     before = len(errors)
     lines = read_lines(data, "theme.yaml", errors)
     if len(errors) > before:
@@ -564,6 +855,27 @@ def check_theme(data, errors):
         errors.append(f"theme.yaml 含有未知字段：{f}")
     if len(bad_fields) > 5:
         errors.append(f"theme.yaml 另有 {len(bad_fields) - 5} 个未知字段")
+
+    if "preview.png" in files:
+        pblob = files["preview.png"]
+        if len(pblob) > PREVIEW_MAX_BYTES:
+            errors.append("preview.png 太大（不能超过 2 MB）")
+        else:
+            psz = parse_png_size(pblob)
+            if psz is None:
+                errors.append("preview.png 不是合法的 PNG 图片")
+            elif psz[0] > SKIN_MAX_EDGE or psz[1] > SKIN_MAX_EDGE:
+                errors.append("preview.png 尺寸超出限制（单边不能超过 2048 像素）")
+            elif psz[0] * psz[1] > PREVIEW_MAX_PIXELS:
+                errors.append("preview.png 总像素超出限制（不能超过 2097152 像素）")
+
+    referenced = set()
+    if "skin.yaml" in files:
+        referenced = check_skin(files["skin.yaml"], files, errors)
+
+    for name in sorted(files):
+        if is_png_name(name) and name != "preview.png" and name not in referenced:
+            errors.append(f"{name} 未被 skin.yaml 引用")
 
 
 def check_punct(data, errors):
@@ -1050,7 +1362,7 @@ def check(files, manifest_text, syllables=None, base=None, folder_name=None):
     elif ptype == "dict":
         check_dict(m, files[need], syllables, errors, warnings)
     elif ptype == "theme":
-        check_theme(files[need], errors)
+        check_theme(files[need], files, errors)
     elif ptype == "keymap":
         check_keymap(files[need], errors)
     elif ptype == "phrase":

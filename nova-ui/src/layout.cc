@@ -40,6 +40,7 @@ constexpr double kDashInset = 2;   // 预测列的虚线离备选格边缘多远
 constexpr double kDashCorner = 3;  // 圆角处留空
 constexpr double kDashLength = 4;
 constexpr double kDashGap = 3;
+constexpr double kDefaultPreeditGap = 6;
 constexpr const char* kRefinedBadge = "\xE2\x9C\xA6";  // ✦
 
 struct Rect {
@@ -54,14 +55,54 @@ struct Rect {
   NovaUIRect C() const { return {x, y, w, h}; }
 };
 
+struct Bounds {
+  bool empty = true;
+  double min_x = 0, min_y = 0, max_x = 0, max_y = 0;
+
+  void Add(const Rect& r) {
+    if (r.w <= 0 && r.h <= 0) return;
+    if (empty) {
+      empty = false;
+      min_x = r.MinX();
+      min_y = r.MinY();
+      max_x = r.MaxX();
+      max_y = r.MaxY();
+    } else {
+      min_x = std::min(min_x, r.MinX());
+      min_y = std::min(min_y, r.MinY());
+      max_x = std::max(max_x, r.MaxX());
+      max_y = std::max(max_y, r.MaxY());
+    }
+  }
+
+  void Merge(const Bounds& other) {
+    if (other.empty) return;
+    Add({other.min_x, other.min_y, other.max_x - other.min_x, other.max_y - other.min_y});
+  }
+
+  NovaUIRect C() const { return empty ? NovaUIRect{0, 0, 0, 0} : NovaUIRect{min_x, min_y, max_x - min_x, max_y - min_y}; }
+};
+
 struct Style {
   double size;
+  double preedit_size;  // 0 表示跟随 size
   bool linear, show_share;
   // 主题里的形状，NovaUIStyle 里为 0 的取默认值（见 MakeStyle）。
-  double card_radius, chip_radius, edge, chip_padding, column_gap, row_height, chip_height;
+  double card_radius, chip_radius, edge, chip_padding, column_gap, row_height, chip_height, preedit_gap;
   NovaUISelectedCharStyle selected_char_style;
   NovaUIPreviewAltStyle preview_alt_style;
+  NovaUILayoutMode mode;
+  NovaUIBackdrop backdrop;
+  NovaUIPreeditPosition preedit_position;
+  NovaUIConnectorStyle connector;
+  NovaUIBranchStyle branch;
+  NovaUIDividerStyle divider;
+  NovaUISyllableSeparator syllable_separator;
+  bool has_preedit_color;
+  bool has_connector_color;
+
   double RowHeight() const { return std::ceil(size * row_height); }
+  double PreeditRowHeight() const { return preedit_size > 0 ? std::ceil(preedit_size * row_height) : RowHeight(); }
   double ChipHeight() const { return std::ceil(size * chip_height); }
   double AltHeight() const { return std::ceil(size * row_height); }
   double ShareHeight() const { return show_share ? kShareRow : 0; }
@@ -74,10 +115,62 @@ Style MakeStyle(const NovaUIStyle& in) {
       in.selected_char_style == NOVA_SELECTED_CHAR_UNDERLINE ? NOVA_SELECTED_CHAR_UNDERLINE : NOVA_SELECTED_CHAR_INVERT;
   const auto preview_alt =
       in.preview_alt_style == NOVA_PREVIEW_ALT_SOLID ? NOVA_PREVIEW_ALT_SOLID : NOVA_PREVIEW_ALT_DASHED;
-  return {in.font_size, in.linear != 0, in.show_share != 0,
-          pick(in.card_radius, kCornerRadius), pick(in.chip_radius, kChipRadius), pick(in.edge, kEdge),
-          pick(in.chip_padding, kChipPadding), pick(in.column_gap, kColumnGap), pick(in.row_height, 1.5),
-          pick(in.chip_height, 1.6), selected_char, preview_alt};
+  Style s{};
+  s.size = in.font_size;
+  s.preedit_size = 0;
+  s.linear = in.linear != 0;
+  s.show_share = in.show_share != 0;
+  s.card_radius = pick(in.card_radius, kCornerRadius);
+  s.chip_radius = pick(in.chip_radius, kChipRadius);
+  s.edge = pick(in.edge, kEdge);
+  s.chip_padding = pick(in.chip_padding, kChipPadding);
+  s.column_gap = pick(in.column_gap, kColumnGap);
+  s.row_height = pick(in.row_height, 1.5);
+  s.chip_height = pick(in.chip_height, 1.6);
+  s.preedit_gap = kDefaultPreeditGap;
+  s.selected_char_style = selected_char;
+  s.preview_alt_style = preview_alt;
+  s.mode = NOVA_LAYOUT_SEGMENTED;
+  s.backdrop = NOVA_BACKDROP_AUTO;
+  s.preedit_position = NOVA_PREEDIT_AUTO;
+  s.connector = NOVA_CONNECTOR_BAR;
+  s.branch = NOVA_BRANCH_ROUNDED;
+  s.divider = NOVA_DIVIDER_NONE;
+  s.syllable_separator = NOVA_SYLLABLE_SPACE;
+  s.has_preedit_color = false;
+  s.has_connector_color = false;
+  return s;
+}
+
+Style MakeStyleFromTheme(const NovaUITheme* theme, const NovaUILayoutOptions& options) {
+  nova::ResolvedThemeStyle r;
+  nova::FillResolvedThemeStyle(theme, &r);
+  const double scale = options.font_scale > 0 ? options.font_scale : 1.0;
+  Style s{};
+  s.size = r.font_size * scale;
+  s.preedit_size = r.preedit_size > 0 ? r.preedit_size * scale : 0;
+  s.linear = options.linear != 0;
+  s.show_share = options.show_share != 0;
+  s.card_radius = r.card_radius;
+  s.chip_radius = r.chip_radius;
+  s.edge = r.edge;
+  s.chip_padding = r.chip_padding;
+  s.column_gap = r.column_gap;
+  s.row_height = r.row_height;
+  s.chip_height = r.chip_height;
+  s.preedit_gap = r.preedit_gap;
+  s.selected_char_style = r.selected_char_style;
+  s.preview_alt_style = r.preview_alt_style;
+  s.mode = r.mode;
+  s.backdrop = r.backdrop;
+  s.preedit_position = r.preedit_position;
+  s.connector = r.connector;
+  s.branch = r.branch;
+  s.divider = r.divider;
+  s.syllable_separator = r.syllable_separator;
+  s.has_preedit_color = r.has_preedit_color;
+  s.has_connector_color = r.has_connector_color;
+  return s;
 }
 
 // 一排词块的竖向坐标。d 是离词块顶边的距离；往上长时整排上下翻转。
@@ -109,28 +202,51 @@ struct Column {
   int first_label;
 };
 
+struct LegacyMeasureAdapter {
+  NovaUIMeasureFn fn;
+  void* user;
+};
+
+double LegacyMeasureThunk(const char* text, NovaUIFont font, double, void* user) {
+  auto* a = static_cast<LegacyMeasureAdapter*>(user);
+  return a->fn(text, font, a->user);
+}
+
 class Layout {
  public:
-  Layout(const NovaUIContent& content, const Style& style, NovaUIMeasureFn measure, void* user, double max_width,
+  Layout(const NovaUIContent& content, const Style& style, NovaUIMeasureFnV2 measure, void* user, double max_width,
          bool upward)
-      : s_(style), measure_(measure), user_(user), upward_(upward), bottom_(style.edge) {
+      : s_(style),
+        measure_(measure),
+        user_(user),
+        upward_(upward),
+        letters_at_bottom_(upward && style.preedit_position == NOVA_PREEDIT_AUTO),
+        tree_upward_(upward && style.preedit_position == NOVA_PREEDIT_AUTO),
+        bottom_(style.edge) {
     // 只打了一个字母：没有词块也没有候选，只画字母行，和有词块时的字母行一样（不画卡片）。
     const bool letters_only = content.block_count == 0 && content.candidate_count == 0 && content.letters &&
                               *content.letters && !(content.preedit && *content.preedit);
-    card_ = content.block_count == 0 && !letters_only;
+    const bool default_card = content.block_count == 0 && !letters_only;
+    if (s_.backdrop == NOVA_BACKDROP_PANEL)
+      card_ = true;
+    else
+      card_ = default_card;
+
     AddPreedit(content, max_width);
     if (letters_only) {
       AddLetters(content, max_width);
     } else if (content.block_count == 0) {
       AddCandidates(content, max_width);
     } else {
-      // 字母行贴着输入的文字：面板在下方时放最上面，在上方时放最下面。
-      if (!upward_) AddLetters(content, max_width);
+      // 编码行默认贴近插入光标；layout/preedit_position=top 时固定在上方。
+      if (!letters_at_bottom_) AddLetters(content, max_width);
       AddTree(content, max_width);
-      if (upward_) AddLetters(content, max_width);
+      if (letters_at_bottom_) AddLetters(content, max_width);
     }
     width_ = std::ceil(right_) + s_.edge;
     height_ = std::ceil(bottom_) + s_.edge;
+    FinalizeRegions(content, letters_only);
+    EmitDivider();
   }
 
   double width_ = 0, height_ = 0;
@@ -143,26 +259,46 @@ class Layout {
     NovaUIRun run;
   };
   std::vector<RunStore> runs_;
+  NovaUIRegions regions_{};
 
  private:
   Style s_;
-  NovaUIMeasureFn measure_;
+  NovaUIMeasureFnV2 measure_;
   void* user_;
   bool upward_;
+  bool letters_at_bottom_;
+  bool tree_upward_;
   double bottom_;
   double right_ = 0;
+  Bounds preedit_bounds_;
+  Bounds chips_bounds_;
+  Bounds candidates_bounds_;
 
-  double Width(const std::string& text, NovaUIFont font) const { return measure_(text.c_str(), font, user_); }
-  double Size(NovaUIFont font) const { return nova_ui_font_size(font, s_.size); }
+  double Size(NovaUIFont font) const {
+    if (font == NOVA_FONT_LETTER && s_.preedit_size > 0) return s_.preedit_size;
+    return nova_ui_font_size(font, s_.size);
+  }
+  double PreeditTextSize() const { return s_.preedit_size > 0 ? s_.preedit_size : s_.size; }
+
+  double Width(const std::string& text, NovaUIFont font) const { return measure_(text.c_str(), font, Size(font), user_); }
+  double WidthAt(const std::string& text, NovaUIFont font, double font_size) const {
+    return measure_(text.c_str(), font, font_size, user_);
+  }
 
   // 汉字的字面中心约在基线上方 0.38 em，让它落在行的正中。
   double Baseline(const Rect& rect, NovaUIFont font) const { return rect.MidY() + Size(font) * 0.38; }
+  double BaselineAt(const Rect& rect, double font_size) const { return rect.MidY() + font_size * 0.38; }
 
-  void AddRun(const std::string& text, NovaUIFont font, NovaUIColor color, double x, double baseline) {
+  void AddRunAt(const std::string& text, NovaUIFont font, double font_size, NovaUIColor color, double x,
+                double baseline) {
     RunStore store;
     store.text = text;
-    store.run = {nullptr, font, Size(font), color, -1, -1, color, x, baseline};
+    store.run = {nullptr, font, font_size, color, -1, -1, color, x, baseline};
     runs_.push_back(std::move(store));
+  }
+
+  void AddRun(const std::string& text, NovaUIFont font, NovaUIColor color, double x, double baseline) {
+    AddRunAt(text, font, Size(font), color, x, baseline);
   }
 
   void AddBox(std::vector<NovaUIBox>& to, const Rect& rect, double radius, NovaUIColor color) {
@@ -195,22 +331,36 @@ class Layout {
     if (preedit.empty()) return;
     const int length = nova::Utf16Length(preedit);
     const bool selected = content.sel_location >= 0 && content.sel_location + content.sel_length <= length;
+    const bool has_body = content.block_count > 0 || content.candidate_count > 0;
+    const double font_size = has_body ? PreeditTextSize() : s_.size;
+    const double row_h = has_body ? s_.PreeditRowHeight() : s_.RowHeight();
+    const NovaUIColor preedit_primary =
+        has_body && s_.has_preedit_color ? NOVA_COLOR_PREEDIT : NOVA_COLOR_PRIMARY;
     const double limit = max_width > 0 ? max_width - s_.edge * 2 : 0;
-    const double full_w = Width(preedit, NOVA_FONT_BODY);
+    const double full_w = WidthAt(preedit, NOVA_FONT_BODY, font_size);
+    const double start_y = bottom_;
+    double max_line_w = 0;
+
     if (limit <= 0 || full_w <= limit) {
-      Rect rect = {s_.edge, bottom_, 0, s_.RowHeight()};
+      Rect rect = {s_.edge, bottom_, full_w, row_h};
       RunStore store;
       store.text = preedit;
-      store.run = {nullptr, NOVA_FONT_BODY, s_.size, selected ? NOVA_COLOR_DIM : NOVA_COLOR_PRIMARY, -1, -1,
-                   NOVA_COLOR_PRIMARY, s_.edge, Baseline(rect, NOVA_FONT_BODY)};
+      store.run = {nullptr, NOVA_FONT_BODY, font_size, selected ? NOVA_COLOR_DIM : preedit_primary, -1, -1,
+                   preedit_primary, s_.edge, BaselineAt(rect, font_size)};
       if (selected) {
         store.run.hl_start = content.sel_location;
         store.run.hl_end = content.sel_location + content.sel_length;
       }
       runs_.push_back(std::move(store));
+      max_line_w = full_w;
       right_ = std::max(right_, s_.edge + full_w);
-      bottom_ += s_.RowHeight();
-      if (content.block_count > 0 || content.candidate_count > 0) bottom_ += 6;
+      bottom_ += row_h;
+      if (has_body) {
+        preedit_bounds_.Add({s_.edge, start_y, max_line_w, bottom_ - start_y});
+        bottom_ += s_.preedit_gap;
+      } else {
+        preedit_bounds_.Add({s_.edge, start_y, max_line_w, bottom_ - start_y});
+      }
       return;
     }
 
@@ -223,7 +373,7 @@ class Layout {
       if (c >= 0xF0) n = 4; else if (c >= 0xE0) n = 3; else if (c >= 0xC0) n = 2;
       if (i + n > preedit.size()) n = preedit.size() - i;
       const std::string ch = preedit.substr(i, n);
-      if (!cur.empty() && Width(cur + ch, NOVA_FONT_BODY) > limit) {
+      if (!cur.empty() && WidthAt(cur + ch, NOVA_FONT_BODY, font_size) > limit) {
         lines.push_back(std::move(cur));
         cur = ch;
       } else {
@@ -238,11 +388,12 @@ class Layout {
     const int sel_end = content.sel_location + content.sel_length;
     for (const std::string& line_text : lines) {
       const int line_len = nova::Utf16Length(line_text);
-      Rect rect = {s_.edge, bottom_, 0, s_.RowHeight()};
+      const double line_w = WidthAt(line_text, NOVA_FONT_BODY, font_size);
+      Rect rect = {s_.edge, bottom_, line_w, row_h};
       RunStore store;
       store.text = line_text;
-      store.run = {nullptr, NOVA_FONT_BODY, s_.size, selected ? NOVA_COLOR_DIM : NOVA_COLOR_PRIMARY, -1, -1,
-                   NOVA_COLOR_PRIMARY, s_.edge, Baseline(rect, NOVA_FONT_BODY)};
+      store.run = {nullptr, NOVA_FONT_BODY, font_size, selected ? NOVA_COLOR_DIM : preedit_primary, -1, -1,
+                   preedit_primary, s_.edge, BaselineAt(rect, font_size)};
       if (selected) {
         const int hs = std::max(sel_start, utf16_pos) - utf16_pos;
         const int he = std::min(sel_end, utf16_pos + line_len) - utf16_pos;
@@ -252,11 +403,13 @@ class Layout {
         }
       }
       runs_.push_back(std::move(store));
-      right_ = std::max(right_, s_.edge + Width(line_text, NOVA_FONT_BODY));
-      bottom_ += s_.RowHeight();
+      max_line_w = std::max(max_line_w, line_w);
+      right_ = std::max(right_, s_.edge + line_w);
+      bottom_ += row_h;
       utf16_pos += line_len;
     }
-    if (content.block_count > 0 || content.candidate_count > 0) bottom_ += 6;
+    preedit_bounds_.Add({s_.edge, start_y, max_line_w, bottom_ - start_y});
+    if (has_body) bottom_ += s_.preedit_gap;
   }
 
   // 原始字母一行（超长时优先按音节边界折行）：每块的字母下面画一条和词块同色的线，焦点块是黄色；
@@ -264,7 +417,8 @@ class Layout {
   void AddLetters(const NovaUIContent& content, double max_width) {
     const std::string letters_text = content.letters ? content.letters : "";
     if (letters_text.empty()) return;
-    if (upward_) bottom_ += 6;
+    const bool has_blocks = content.block_count > 0;
+    if (letters_at_bottom_ && has_blocks) bottom_ += s_.preedit_gap;
     // 按 Unicode 字符拆（原始字母和拼音都是 ASCII）。
     std::vector<std::string> letters;
     for (size_t i = 0; i < letters_text.size();) {
@@ -274,9 +428,13 @@ class Layout {
       letters.push_back(letters_text.substr(i, n));
       i += n;
     }
-    const double width = std::ceil(Width("m", NOVA_FONT_LETTER));
-    // 音节之间留半个字母宽的空隙（content.letter_breaks）。
-    const double gap = std::ceil(width / 2);
+    const double letter_size = Size(NOVA_FONT_LETTER);
+    const double row_h = s_.PreeditRowHeight();
+    const double width = std::ceil(WidthAt("m", NOVA_FONT_LETTER, letter_size));
+    double gap = std::ceil(width / 2);
+    if (s_.syllable_separator == NOVA_SYLLABLE_NONE) gap = 0;
+    else if (s_.syllable_separator == NOVA_SYLLABLE_APOSTROPHE || s_.syllable_separator == NOVA_SYLLABLE_DOT)
+      gap = width;
     const int n = static_cast<int>(letters.size());
     std::vector<bool> break_before(n + 1, false);
     for (int i = 0; i < content.letter_break_count; i++) {
@@ -351,23 +509,33 @@ class Layout {
     }
     if (n > 0) left[n] = left[n - 1] + width;
 
-    const double total_h = static_cast<double>(rows.size()) * s_.RowHeight();
+    const double total_h = static_cast<double>(rows.size()) * row_h;
     Rect box_rect = {s_.edge + s_.chip_padding, bottom_, max_row_w, total_h};
+    const Rect bg_rect = box_rect.InsetBy(-s_.chip_padding, 0);
     // 字母是白色，铺一块深色底，在浅色窗口上也看得见。
-    AddBox(boxes_, box_rect.InsetBy(-s_.chip_padding, 0), s_.chip_radius, NOVA_COLOR_ALT_FILL);
+    AddBox(boxes_, bg_rect, s_.chip_radius, NOVA_COLOR_ALT_FILL);
+    preedit_bounds_.Add(bg_rect);
+
     std::set<int> covered;
     for (int i = 0; i < content.block_count; i++) {
       const int from = nova_ui_letter_position(&content, content.blocks[i].from);
       const int to = std::max(from, nova_ui_letter_position(&content, content.blocks[i].to));
       for (int p = from; p < to; p++) covered.insert(p);
     }
+    const NovaUIColor letter_covered = s_.has_preedit_color ? NOVA_COLOR_PREEDIT : NOVA_COLOR_PRIMARY;
+    const char* sep_glyph = s_.syllable_separator == NOVA_SYLLABLE_APOSTROPHE ? "'"
+                            : s_.syllable_separator == NOVA_SYLLABLE_DOT      ? "\xC2\xB7"
+                                                                              : nullptr;
     for (int index = 0; index < n; index++) {
       const int r = row_of[index];
-      const Rect row_rect = {s_.edge + s_.chip_padding, bottom_ + static_cast<double>(r) * s_.RowHeight(), max_row_w,
-                             s_.RowHeight()};
+      const Rect row_rect = {s_.edge + s_.chip_padding, bottom_ + static_cast<double>(r) * row_h, max_row_w, row_h};
       const double x = left[index];
-      AddRun(letters[index], NOVA_FONT_LETTER, covered.count(index) ? NOVA_COLOR_PRIMARY : NOVA_COLOR_DIM, x,
-             Baseline(row_rect, NOVA_FONT_LETTER));
+      if (sep_glyph && index > rows[r].start && break_before[index] && letters[index] != "'" &&
+          letters[index - 1] != "'") {
+        AddRunAt(sep_glyph, NOVA_FONT_LETTER, letter_size, NOVA_COLOR_DIM, x - gap, BaselineAt(row_rect, letter_size));
+      }
+      AddRunAt(letters[index], NOVA_FONT_LETTER, letter_size, covered.count(index) ? letter_covered : NOVA_COLOR_DIM, x,
+               BaselineAt(row_rect, letter_size));
       // 光标落在点的字母后面，选中光标前那个字。全拼按拼音字母放光标，可以落在音节中间。
       AddHit({x, row_rect.MinY(), width, row_rect.h}, NOVA_ACTION_LETTER, index + 1);
     }
@@ -386,7 +554,7 @@ class Layout {
         const double x = left[seg_f];
         // 线从块的第一个字母左边画到最后一个字母右边，盖住块里的音节空隙。
         const double span = left[seg_t - 1] + width - x;
-        const double row_max_y = bottom_ + static_cast<double>(r + 1) * s_.RowHeight();
+        const double row_max_y = bottom_ + static_cast<double>(r + 1) * row_h;
         AddBox(boxes_, {x + 1, row_max_y - 5, span - 2, 2}, 0, color);
       }
     }
@@ -413,11 +581,11 @@ class Layout {
         }
       }
     }
-    const double cursor_top = bottom_ + static_cast<double>(cursor_row) * s_.RowHeight();
-    AddBox(boxes_, {cursor_x - 1, cursor_top + 3, 2, s_.RowHeight() - 6}, 1, NOVA_COLOR_FOCUS);
+    const double cursor_top = bottom_ + static_cast<double>(cursor_row) * row_h;
+    AddBox(boxes_, {cursor_x - 1, cursor_top + 3, 2, std::max(2.0, row_h - 6)}, 1, NOVA_COLOR_FOCUS);
     right_ = std::max(right_, box_rect.MaxX() + s_.chip_padding);
     bottom_ += total_h;
-    if (!upward_) bottom_ += 6;
+    if (!letters_at_bottom_ && has_blocks) bottom_ += s_.preedit_gap;
   }
 
   AltCell MakeAlt(const NovaUIChoice& choice, int number) const {
@@ -477,21 +645,35 @@ class Layout {
     }
   }
 
+  void AddConnector(double previous_end, double x, const Rect& chip, const NovaUIBlock* block) {
+    if (s_.connector == NOVA_CONNECTOR_NONE) return;
+    const NovaUIColor color = s_.has_connector_color ? NOVA_COLOR_CONNECTOR : nova_ui_block_color(block);
+    if (s_.connector == NOVA_CONNECTOR_BAR) {
+      // 连线伸进两边的词块下面，避开圆角处的缝。
+      AddBox(links_, {previous_end - 2, chip.MidY() - kLinkHeight / 2, x - previous_end + 4, kLinkHeight}, 0, color);
+    } else if (s_.connector == NOVA_CONNECTOR_LINE) {
+      AddBox(links_, {previous_end - 2, chip.MidY() - 0.5, x - previous_end + 4, 1.0}, 0, color);
+    } else if (s_.connector == NOVA_CONNECTOR_DOT) {
+      if (x > previous_end) {
+        // 放到 boxes_ 以保证各端按 radius=2 画成圆点；坐标严格落在词块空隙内。
+        AddBox(boxes_, {(previous_end + x) / 2.0 - 2.0, chip.MidY() - 2.0, 4.0, 4.0}, 2.0, color);
+      }
+    }
+  }
+
   void AddTier(const std::vector<Column>& columns) {
     size_t depth = 0;
     for (const Column& c : columns) depth = std::max(depth, c.cells.size());
     const double alts_height = depth > 0 ? kBusGap + static_cast<double>(depth) * s_.AltRowHeight() : 0;
-    const Tier tier = {bottom_, s_.ChipHeight() + s_.ShareHeight() + alts_height, upward_};
+    const Tier tier = {bottom_, s_.ChipHeight() + s_.ShareHeight() + alts_height, tree_upward_};
     double x = s_.edge;
     bool has_previous = false;
     double previous_end = 0;
     double alt_floor = 0;
     for (const Column& column : columns) {
       if (has_previous) {
-        // 连线伸进两边的词块下面，避开圆角处的缝。
         const Rect chip = tier.R(0, 0, 0, s_.ChipHeight());
-        AddBox(links_, {previous_end - 2, chip.MidY() - kLinkHeight / 2, x - previous_end + 4, kLinkHeight}, 0,
-               nova_ui_block_color(column.block));
+        AddConnector(previous_end, x, chip, column.block);
       }
       AddChip(column, x, tier);
       AddAlternatives(column, x, tier, depth, &alt_floor);
@@ -505,6 +687,8 @@ class Layout {
 
   void AddChip(const Column& column, double x, const Tier& tier) {
     const Rect rect = tier.R(x, 0, column.chip_width, s_.ChipHeight());
+    chips_bounds_.Add(rect);
+    candidates_bounds_.Add(rect);
     // 焦点块换底色，不用描边。
     AddBox(boxes_, rect, s_.chip_radius, column.block->focused ? NOVA_COLOR_FOCUS : nova_ui_block_color(column.block));
     AddHit(rect, NOVA_ACTION_FOCUS, column.index);
@@ -519,13 +703,15 @@ class Layout {
     }
     if (column.has_share) {
       const Rect row = tier.R(x, s_.ChipHeight(), column.chip_width, s_.ShareHeight());
+      chips_bounds_.Add(row);
+      candidates_bounds_.Add(row);
       AddRun(column.share, NOVA_FONT_SHARE, NOVA_COLOR_SHARE,
              x + (column.chip_width - std::ceil(Width(column.share, NOVA_FONT_SHARE))) / 2, Baseline(row, NOVA_FONT_SHARE));
     }
   }
 
   // 焦点块里选中了一个字：默认规则是焦点块底/字反色（focus_text 做底，focus 做字），
-  // 主题也可通过 shape/selected_char 切为下划线，全部复用焦点块语义色，不增加新颜色。
+  // 主题也可通过 style/selected_char 切为下划线，全部复用焦点块语义色，不增加新颜色。
   void AddSelectedChar(const Column& column, double text_x, const Rect& chip) {
     const std::string& text = column.chip;
     size_t at = 0, end = 0;
@@ -568,18 +754,21 @@ class Layout {
     const double spine = cell_x - kSpineOffset;
     const double first_row = s_.ChipHeight() + s_.ShareHeight() + kBusGap;
     const double bus = tier.Y(first_row - kBusGap / 2);
-    Move(x + kBranchIndent, tier.Y(s_.ChipHeight()));
-    Line(x + kBranchIndent, bus);
-    Line(spine, bus);
+    if (s_.branch != NOVA_BRANCH_NONE) {
+      Move(x + kBranchIndent, tier.Y(s_.ChipHeight()));
+      Line(x + kBranchIndent, bus);
+      Line(spine, bus);
+    }
     for (size_t row = 0; row < column.cells.size(); row++) {
       const AltCell& cell = column.cells[row];
       const double distance = first_row + static_cast<double>(slot(row)) * s_.AltRowHeight();
       const Rect rect = tier.R(cell_x, distance, width, s_.AltHeight());
-      AddBranch(spine, bus, cell_x, rect.MidY());
+      candidates_bounds_.Add(rect);
+      if (s_.branch != NOVA_BRANCH_NONE) AddBranch(spine, bus, cell_x, rect.MidY());
       // ↓/↑ 换上的那一项铺蓝色，和普通列表的高亮一样。
       AddBox(boxes_, rect, 5,
              column.block->has_current && column.block->current == static_cast<int>(row) + 1 ? NOVA_COLOR_BLUE : NOVA_COLOR_ALT_FILL);
-      // 没有焦点时自动挂出来的列（预测）：默认在格子里加一圈词块色虚线，可由主题 shape/preview_alt 关掉。
+      // 没有焦点时自动挂出来的列（预测）：默认在格子里加一圈词块色虚线，可由主题 style/preview_alt 关掉。
       if (!column.block->focused && s_.preview_alt_style == NOVA_PREVIEW_ALT_DASHED)
         AddDashes(rect, nova_ui_block_color(column.block));
       AddHit(rect, NOVA_ACTION_PIN, column.first_label + static_cast<int>(row));
@@ -590,6 +779,7 @@ class Layout {
       AddRun(cell.text, NOVA_FONT_BODY, NOVA_COLOR_PRIMARY, cursor, line);
       if (cell.has_share) {
         const Rect share_rect = tier.R(cell_x, distance + s_.AltHeight(), width, s_.ShareHeight());
+        candidates_bounds_.Add(share_rect);
         AddRun(cell.share, NOVA_FONT_SHARE, NOVA_COLOR_SHARE,
                rect.MidX() - std::ceil(Width(cell.share, NOVA_FONT_SHARE)) / 2, Baseline(share_rect, NOVA_FONT_SHARE));
       }
@@ -599,14 +789,22 @@ class Layout {
     if (!page.empty()) {
       const Rect rect = tier.R(cell_x, first_row + static_cast<double>(slot(column.cells.size() - 1)) * s_.AltRowHeight(), width, s_.AltHeight());
       const std::string text = "\xE2\x80\xB9 " + page + " \xE2\x80\xBA";  // ‹ 页码 ›
+      const double pw = std::ceil(Width(text, NOVA_FONT_LABEL));
       AddRun(text, NOVA_FONT_LABEL, NOVA_COLOR_DIM, cell_x + width + kAltGap, Baseline(rect, NOVA_FONT_LABEL));
-      right_ = std::max(right_, cell_x + width + kAltGap + std::ceil(Width(text, NOVA_FONT_LABEL)));
+      candidates_bounds_.Add({cell_x + width + kAltGap, rect.y, pw, rect.h});
+      right_ = std::max(right_, cell_x + width + kAltGap + pw);
     }
     right_ = std::max(right_, cell_x + width);
     *alt_floor = cell_x + width + kAltGap;
   }
 
   void AddBranch(double spine, double from, double end_x, double y) {
+    if (s_.branch == NOVA_BRANCH_SQUARE) {
+      Move(spine, from);
+      Line(spine, y);
+      Line(end_x, y);
+      return;
+    }
     const double radius = std::min(kBranchRadius, end_x - spine);
     Move(spine, from);
     Line(spine, y > from ? y - radius : y + radius);
@@ -654,6 +852,7 @@ class Layout {
         row_top += s_.RowHeight();
       }
       const Rect rect = {x, row_top, width, s_.RowHeight()};
+      candidates_bounds_.Add(rect);
       if (static_cast<int>(index) == content.highlighted) AddBox(boxes_, rect, s_.chip_radius, NOVA_COLOR_BLUE);
       AddHit(rect, NOVA_ACTION_SELECT, static_cast<int>(index));
       const double line = Baseline(rect, NOVA_FONT_BODY);
@@ -681,6 +880,73 @@ class Layout {
     }
     bottom_ = s_.linear || entries.empty() ? row_top + (entries.empty() ? 0 : s_.RowHeight()) : row_top;
   }
+
+  void FinalizeRegions(const NovaUIContent& content, bool letters_only) {
+    regions_ = NovaUIRegions{};
+    regions_.panel_rect = {0, 0, width_, height_};
+    regions_.preedit_rect = preedit_bounds_.C();
+    regions_.candidates_rect = candidates_bounds_.C();
+    regions_.has_preedit = preedit_bounds_.empty ? 0 : 1;
+    regions_.has_blocks = content.block_count > 0 ? 1 : 0;
+    regions_.has_candidates = candidates_bounds_.empty ? 0 : 1;
+    regions_.upward = upward_ ? 1 : 0;
+
+    if (regions_.has_blocks) {
+      Bounds main_b;
+      main_b.Merge(preedit_bounds_);
+      main_b.Merge(chips_bounds_);
+      if (!main_b.empty) {
+        const double l = std::max(0.0, main_b.min_x - s_.edge);
+        const double t = std::max(0.0, main_b.min_y - s_.edge);
+        const double r = std::min(width_, std::ceil(main_b.max_x) + s_.edge);
+        const double b = std::min(height_, std::ceil(main_b.max_y) + s_.edge);
+        regions_.main_row_rect = {l, t, std::max(0.0, r - l), std::max(0.0, b - t)};
+      } else {
+        regions_.main_row_rect = regions_.panel_rect;
+      }
+    } else {
+      regions_.main_row_rect = regions_.panel_rect;
+    }
+
+    if (s_.backdrop == NOVA_BACKDROP_PANEL) {
+      regions_.has_backdrop = 1;
+      regions_.backdrop_rect = regions_.panel_rect;
+    } else if (s_.backdrop == NOVA_BACKDROP_MAIN_ROW) {
+      regions_.has_backdrop = 1;
+      regions_.backdrop_rect = regions_.has_blocks ? regions_.main_row_rect : regions_.panel_rect;
+    } else {
+      regions_.has_backdrop = (content.block_count == 0 && !letters_only) ? 1 : 0;
+      regions_.backdrop_rect = regions_.has_backdrop ? regions_.panel_rect : NovaUIRect{0, 0, 0, 0};
+    }
+
+    if (s_.divider == NOVA_DIVIDER_LINE && regions_.has_preedit && regions_.has_candidates) {
+      const NovaUIRect& p = regions_.preedit_rect;
+      const NovaUIRect& c = regions_.candidates_rect;
+      double y = 0;
+      if (p.y + p.height <= c.y + 1e-6) {
+        y = p.y + p.height + (c.y - (p.y + p.height)) / 2.0;
+      } else if (c.y + c.height <= p.y + 1e-6) {
+        y = c.y + c.height + (p.y - (c.y + c.height)) / 2.0;
+      }
+      if (y > 0) {
+        const double right_edge = (s_.backdrop == NOVA_BACKDROP_MAIN_ROW && regions_.has_blocks)
+                                      ? regions_.main_row_rect.x + regions_.main_row_rect.width - s_.edge
+                                      : width_ - s_.edge;
+        if (right_edge > s_.edge) {
+          regions_.has_divider = 1;
+          regions_.divider_y = y;
+          regions_.divider_left = s_.edge;
+          regions_.divider_right = right_edge;
+        }
+      }
+    }
+  }
+
+  void EmitDivider() {
+    if (!regions_.has_divider) return;
+    AddBox(boxes_, {regions_.divider_left, std::floor(regions_.divider_y), regions_.divider_right - regions_.divider_left, 1.0},
+           0, NOVA_COLOR_DIVIDER);
+  }
 };
 
 }  // namespace
@@ -691,11 +957,12 @@ struct NovaUILayout {
   NovaUILayoutView view;
 };
 
-NovaUILayout* nova_ui_layout_create(const NovaUIContent* content, const NovaUIStyle* style, NovaUIMeasureFn measure,
-                                    void* user, double max_width, int upward) {
+namespace {
+
+NovaUILayout* BuildLayout(const NovaUIContent* content, const Style& style, NovaUIMeasureFnV2 measure, void* user,
+                          double max_width, bool upward) {
   auto* out = new NovaUILayout();
-  const Style s = MakeStyle(*style);
-  out->layout.reset(new Layout(*content, s, measure, user, max_width, upward != 0));
+  out->layout.reset(new Layout(*content, style, measure, user, max_width, upward));
   Layout& l = *out->layout;
   for (auto& store : l.runs_) {
     store.run.text = store.text.c_str();
@@ -718,7 +985,27 @@ NovaUILayout* nova_ui_layout_create(const NovaUIContent* content, const NovaUISt
   return out;
 }
 
+}  // namespace
+
+NovaUILayout* nova_ui_layout_create(const NovaUIContent* content, const NovaUIStyle* style, NovaUIMeasureFn measure,
+                                    void* user, double max_width, int upward) {
+  LegacyMeasureAdapter adapter{measure, user};
+  const Style s = MakeStyle(*style);
+  return BuildLayout(content, s, LegacyMeasureThunk, &adapter, max_width, upward != 0);
+}
+
+NovaUILayout* nova_ui_layout_create_v2(const NovaUIContent* content, const NovaUITheme* theme,
+                                       const NovaUILayoutOptions* options, NovaUIMeasureFnV2 measure, void* user) {
+  const NovaUILayoutOptions opt = options ? *options : NovaUILayoutOptions{};
+  const Style s = MakeStyleFromTheme(theme, opt);
+  return BuildLayout(content, s, measure, user, opt.max_width, opt.upward != 0);
+}
+
 const NovaUILayoutView* nova_ui_layout_view(const NovaUILayout* layout) { return &layout->view; }
+
+const NovaUIRegions* nova_ui_layout_regions(const NovaUILayout* layout) {
+  return layout && layout->layout ? &layout->layout->regions_ : nullptr;
+}
 
 void nova_ui_layout_free(NovaUILayout* layout) { delete layout; }
 

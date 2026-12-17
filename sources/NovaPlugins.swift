@@ -84,7 +84,7 @@ struct NovaManifest {
 
   private enum Flow { case scalar(String), list([String]), map([String: String]) }
 
-  private static func splitFlowItems(_ s: Substring) -> [Substring] {
+  fileprivate static func splitFlowItems(_ s: Substring) -> [Substring] {
     var items = [Substring]()
     var quote: Character?
     var start = s.startIndex
@@ -291,15 +291,43 @@ struct NovaPluginCheck {
     "key", "translate", "filter", "commit", "idle",
     "on_key", "on_translate", "on_filter", "on_commit", "on_idle",
   ]
-  static let themeTopKeys: Set<String> = ["version", "name", "author", "appearance", "font", "shape", "colors"]
+  static let themeTopKeys: Set<String> = ["version", "name", "author", "appearance", "font", "shape", "layout", "style", "colors"]
   static let themeSectionKeys: [String: Set<String>] = [
-    "font": ["face", "mono", "size"],
-    "shape": ["card_radius", "chip_radius", "edge", "chip_padding", "column_gap", "row_height", "chip_height"],
+    "font": ["face", "latin", "mono", "size", "preedit_size"],
+    "shape": [
+      "card_radius", "chip_radius", "edge", "chip_padding", "column_gap",
+      "row_height", "chip_height", "selected_char", "preview_alt",
+    ],
+    "layout": [
+      "mode", "backdrop", "preedit_position", "preedit_gap", "edge",
+      "column_gap", "row_height", "chip_height", "item_gap", "candidate_direction",
+    ],
+    "style": [
+      "card_radius", "chip_radius", "chip_padding", "connector", "branch",
+      "divider", "syllable_separator", "selected_char", "preview_alt",
+      "candidate_container", "highlight", "label_format",
+    ],
     "colors": [
       "blue", "purple", "orange", "green", "chip_text", "focus", "focus_text",
       "alt_fill", "alt_hover", "card", "text", "dim", "share", "branch",
+      "preedit", "divider", "connector",
     ],
   ]
+  static let themeMaxBytes = 65536
+  static let skinMaxBytes = 16384
+  static let skinMaxEdge = 2048
+  static let skinMaxPngBytes = 8 * 1024 * 1024
+  static let skinMaxPngPixels = 4_194_304
+  static let skinMaxDecorations = 16
+  static let previewMaxBytes = 2 * 1024 * 1024
+  static let previewMaxPixels = 2_097_152
+  static let skinDecoKeys: Set<String> = [
+    "image", "side", "mode", "layer", "width", "x", "y", "opacity", "spacing", "count", "avoid",
+  ]
+  static let skinSides: Set<String> = ["left", "right", "top", "bottom"]
+  static let skinModes: Set<String> = ["start", "center", "end", "repeat", "space-between", "stretch"]
+  static let skinSideModes: Set<String> = ["start", "center", "end"]
+  static let skinAvoids: Set<String> = ["none", "left", "right", "top", "bottom"]
   static let keymapNoModKeys: Set<String> = [
     "left", "right", "up", "down",
     "home", "end",
@@ -527,7 +555,7 @@ struct NovaPluginCheck {
         else if type == "aux" { checkAux(data, base) }
         else if type == "table" { checkTable(data) }
         else if type == "dict" { checkDict(data, syllables) }
-        else if type == "theme" { checkTheme(data) }
+        else if type == "theme" { checkTheme(data, files) }
         else if type == "keymap" { checkKeymap(data) }
         else if type == "phrase" { checkPhrase(data) }
         else if type == "hook" { checkHook(data) }
@@ -789,7 +817,266 @@ struct NovaPluginCheck {
     if unknownSyl > 0 { warnings.append("有 \(unknownSyl) 条含非标准音节，加载时会跳过") }
   }
 
-  private mutating func checkTheme(_ data: Data) {
+  private static func parsePngSize(_ data: Data) -> (Int, Int)? {
+    if data.count < 24 { return nil }
+    let bytes = [UInt8](data.prefix(24))
+    let sig: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52]
+    for i in 0..<16 { if bytes[i] != sig[i] { return nil } }
+    let w = (Int(bytes[16]) << 24) | (Int(bytes[17]) << 16) | (Int(bytes[18]) << 8) | Int(bytes[19])
+    let h = (Int(bytes[20]) << 24) | (Int(bytes[21]) << 16) | (Int(bytes[22]) << 8) | Int(bytes[23])
+    return (w > 0 && h > 0) ? (w, h) : nil
+  }
+
+  private static func parseSkinInt(_ raw: String, _ lo: Int, _ hi: Int) -> Int? {
+    let s = NovaManifest.scalar(raw[...])
+    if s.isEmpty { return nil }
+    let chars = Array(s.utf8)
+    var idx = 0
+    if chars[0] == 0x2D {
+      if lo >= 0 || chars.count == 1 { return nil }
+      idx = 1
+    }
+    while idx < chars.count {
+      if chars[idx] < 0x30 || chars[idx] > 0x39 { return nil }
+      idx += 1
+    }
+    guard let v = Int(s), v >= lo && v <= hi else { return nil }
+    return v
+  }
+
+  private static func parseSkinInsets(_ raw: String, _ hi: Int) -> [Int]? {
+    let s = NovaManifest.asciiTrim(raw)
+    guard s.hasPrefix("[") && s.hasSuffix("]") else { return nil }
+    let parts = NovaManifest.splitFlowItems(s.dropFirst().dropLast())
+    if parts.count != 4 { return nil }
+    var out = [Int]()
+    for p in parts {
+      guard let v = parseSkinInt(String(p), 0, hi) else { return nil }
+      out.append(v)
+    }
+    return out
+  }
+
+  private static func parseSkinInlineMap(_ raw: String) -> [String: String]? {
+    let s = NovaManifest.asciiTrim(raw)
+    guard s.hasPrefix("{") && s.hasSuffix("}") else { return nil }
+    let inner = NovaManifest.asciiTrim(s.dropFirst().dropLast())
+    if inner.isEmpty { return nil }
+    var out = [String: String]()
+    for part in NovaManifest.splitFlowItems(inner[...]) {
+      guard let colon = part.firstIndex(of: ":") else { return nil }
+      let key = NovaManifest.scalar(part[..<colon])
+      let val = NovaManifest.scalar(part[part.index(after: colon)...])
+      if key.isEmpty || out[key] != nil { return nil }
+      out[key] = val
+    }
+    return out
+  }
+
+  private static func isPngName(_ name: String) -> Bool {
+    name.count >= 5 && name.lowercased().hasSuffix(".png")
+  }
+
+  private mutating func checkSkin(_ data: Data, _ files: [String: Data]) -> Set<String> {
+    var referenced = Set<String>()
+    if data.count > Self.skinMaxBytes {
+      errors.append("skin.yaml 太大（不能超过 16 KB）")
+      return referenced
+    }
+    let before = errors.count
+    let lines = Self.lines(data, "skin.yaml", &errors)
+    if errors.count > before { return referenced }
+    var inDecorations = false
+    var seen = Set<String>()
+    var hasVersion = false
+    var frameName = ""
+    var sliceVals: [Int]? = nil
+    var rawDecorations = [String]()
+    var tooManyDecos = false
+    var badDecoFmt = false
+    for line in lines {
+      let raw = NovaManifest.stripComment(line)
+      let s = NovaManifest.asciiTrim(raw)
+      if s.isEmpty { continue }
+      let indent = raw.prefix(while: { $0 == " " || $0 == "\t" }).count
+      if indent > 0 {
+        if !inDecorations || !s.hasPrefix("-") {
+          errors.append("skin.yaml 含有不合法的缩进行")
+          continue
+        }
+        let item = NovaManifest.asciiTrim(s.dropFirst())
+        if rawDecorations.count >= Self.skinMaxDecorations {
+          if !tooManyDecos {
+            errors.append("skin.yaml 的 decorations 不能超过 16 层")
+            tooManyDecos = true
+          }
+          continue
+        }
+        rawDecorations.append(item)
+        continue
+      }
+      inDecorations = false
+      guard let colon = s.firstIndex(of: ":") else {
+        errors.append("skin.yaml 含有无法解析的行")
+        continue
+      }
+      let key = NovaManifest.scalar(s[..<colon])
+      let val = NovaManifest.asciiTrim(s[s.index(after: colon)...])
+      let canonical = key == "padding" ? "frame_padding" : (key == "layout" ? "wrap" : key)
+      if seen.contains(canonical) {
+        errors.append("skin.yaml 含有重复字段：\(key)")
+        continue
+      }
+      seen.insert(canonical)
+      if key == "version" {
+        if Self.parseSkinInt(val, 1, 1) == nil { errors.append("skin.yaml 的 version 必须为 1") }
+        else { hasVersion = true }
+      } else if key == "wrap" {
+        let sv = NovaManifest.scalar(val[...])
+        if sv != "panel" && sv != "main_row" { errors.append("skin.yaml 的 wrap 只能是 panel 或 main_row") }
+      } else if key == "layout" {
+        let sv = NovaManifest.scalar(val[...])
+        if sv != "classic" && sv != "layered" { errors.append("skin.yaml 的 layout 只能是 classic 或 layered") }
+      } else if key == "frame" {
+        let fn = NovaManifest.scalar(val[...])
+        if !Self.isPngName(fn) {
+          errors.append("skin.yaml 的 frame 必须是 PNG 文件")
+        } else {
+          frameName = fn
+          referenced.insert(fn)
+        }
+      } else if key == "slice" {
+        if let sv = Self.parseSkinInsets(val, Self.skinMaxEdge) { sliceVals = sv }
+        else { errors.append("skin.yaml 的 slice 应为 4 个 0 到 2048 的整数") }
+      } else if key == "frame_padding" || key == "padding" {
+        if Self.parseSkinInsets(val, 256) == nil {
+          errors.append("skin.yaml 的 frame_padding 应为 4 个 0 到 256 的整数")
+        }
+      } else if key == "min_width" {
+        if Self.parseSkinInt(val, 0, Self.skinMaxEdge) == nil {
+          errors.append("skin.yaml 的 min_width 应为 0 到 2048 的整数")
+        }
+      } else if key == "frame_height" {
+        if Self.parseSkinInt(val, 0, Self.skinMaxEdge) == nil {
+          errors.append("skin.yaml 的 frame_height 应为 0 到 2048 的整数")
+        }
+      } else if key == "decorations" {
+        if val.isEmpty { inDecorations = true }
+        else if val != "[]" { errors.append("skin.yaml 的 decorations 格式不对") }
+      } else {
+        errors.append("skin.yaml 含有未知字段：\(key)")
+      }
+    }
+    if !hasVersion { errors.append("skin.yaml 缺少 version") }
+    if frameName.isEmpty { errors.append("skin.yaml 缺少 frame") }
+    if sliceVals == nil { errors.append("skin.yaml 缺少 slice") }
+
+    var decoDims = [(String, Int)]()
+    var missingReported = Set<String>()
+    var decoDimErr = false
+    for rawItem in rawDecorations {
+      guard let m = Self.parseSkinInlineMap(rawItem) else {
+        if !badDecoFmt {
+          errors.append("skin.yaml 的 decorations 格式不对")
+          badDecoFmt = true
+        }
+        continue
+      }
+      for dk in m.keys.sorted() where !Self.skinDecoKeys.contains(dk) {
+        errors.append("skin.yaml 的 decorations 含有未知字段：\(dk)")
+      }
+      let img = m["image"] ?? ""
+      if !Self.isPngName(img) {
+        errors.append("skin.yaml 的 decorations 缺少合法 PNG 图片")
+      } else {
+        referenced.insert(img)
+        if files[img] == nil && !missingReported.contains(img) {
+          errors.append("skin.yaml 引用的图片不在插件里：\(img)")
+          missingReported.insert(img)
+        }
+      }
+      let side = m["side"] ?? ""
+      if !Self.skinSides.contains(side) { errors.append("skin.yaml 的 decorations 的 side 无效") }
+      let mode = m["mode"] ?? "center"
+      if !Self.skinModes.contains(mode) || ((side == "left" || side == "right") && !Self.skinSideModes.contains(mode)) {
+        errors.append("skin.yaml 的 decorations 的 mode 无效")
+      }
+      let layer = m["layer"] ?? "foreground"
+      if layer != "background" && layer != "foreground" { errors.append("skin.yaml 的 decorations 的 layer 无效") }
+      let avoid = m["avoid"] ?? "none"
+      if !Self.skinAvoids.contains(avoid) { errors.append("skin.yaml 的 decorations 的 avoid 无效") }
+      var dw = 0
+      var numOk = true
+      if let ws = m["width"] {
+        if let w = Self.parseSkinInt(ws, 1, 512) { dw = w } else { numOk = false }
+      }
+      if Self.parseSkinInt(m["x"] ?? "0", -512, 512) == nil
+        || Self.parseSkinInt(m["y"] ?? "0", -512, 512) == nil
+        || Self.parseSkinInt(m["opacity"] ?? "100", 0, 100) == nil
+        || Self.parseSkinInt(m["spacing"] ?? "64", 4, 2048) == nil
+        || Self.parseSkinInt(m["count"] ?? "3", 2, 64) == nil
+      {
+        numOk = false
+      }
+      if !numOk {
+        errors.append("skin.yaml 的 decorations 数值参数越界")
+      } else if Self.isPngName(img) {
+        decoDims.append((img, dw))
+      }
+    }
+
+    if !frameName.isEmpty && files[frameName] == nil && !missingReported.contains(frameName) {
+      errors.append("skin.yaml 引用的图片不在插件里：\(frameName)")
+      missingReported.insert(frameName)
+    }
+
+    var pngSizes = [String: (Int, Int)]()
+    var totalBytes = 0
+    var totalPixels: Int64 = 0
+    for name in referenced.sorted() {
+      guard let blob = files[name] else { continue }
+      totalBytes += blob.count
+      guard let sz = Self.parsePngSize(blob) else {
+        errors.append("\(name) 不是合法的 PNG 图片")
+        continue
+      }
+      if sz.0 > Self.skinMaxEdge || sz.1 > Self.skinMaxEdge {
+        errors.append("\(name) 尺寸超出限制（单边不能超过 2048 像素）")
+        continue
+      }
+      pngSizes[name] = sz
+      totalPixels += Int64(sz.0) * Int64(sz.1)
+    }
+
+    if let fsz = pngSizes[frameName], let sv = sliceVals {
+      if sv[0] + sv[2] >= fsz.0 || sv[1] + sv[3] >= fsz.1 {
+        errors.append("skin.yaml 的 slice 超出框体图片尺寸")
+      }
+    }
+    for (img, dw) in decoDims {
+      guard let isz = pngSizes[img] else { continue }
+      let effW = Int64(dw > 0 ? dw : isz.0)
+      if effW > 512 || effW * Int64(isz.1) > 512 * Int64(isz.0) {
+        if !decoDimErr {
+          errors.append("skin.yaml 的 decorations 渲染尺寸不能超过 512 像素")
+          decoDimErr = true
+        }
+      }
+    }
+    if totalBytes > Self.skinMaxPngBytes {
+      errors.append("skin.yaml 引用的图片总大小不能超过 8 MB")
+    }
+    if totalPixels > Int64(Self.skinMaxPngPixels) {
+      errors.append("skin.yaml 引用的图片总像素不能超过 4194304 像素")
+    }
+    return referenced
+  }
+
+  private mutating func checkTheme(_ data: Data, _ files: [String: Data]) {
+    if data.count > Self.themeMaxBytes {
+      errors.append("theme.yaml 太大（不能超过 64 KB）")
+      return
+    }
     let before = errors.count
     let lines = Self.lines(data, "theme.yaml", &errors)
     if errors.count > before { return }
@@ -835,6 +1122,30 @@ struct NovaPluginCheck {
     if !hasName { errors.append("theme.yaml 缺少 name:") }
     for f in badFields.prefix(5) { errors.append("theme.yaml 含有未知字段：\(f)") }
     if badFields.count > 5 { errors.append("theme.yaml 另有 \(badFields.count - 5) 个未知字段") }
+
+    if let pblob = files["preview.png"] {
+      if pblob.count > Self.previewMaxBytes {
+        errors.append("preview.png 太大（不能超过 2 MB）")
+      } else if let psz = Self.parsePngSize(pblob) {
+        if psz.0 > Self.skinMaxEdge || psz.1 > Self.skinMaxEdge {
+          errors.append("preview.png 尺寸超出限制（单边不能超过 2048 像素）")
+        } else if Int64(psz.0) * Int64(psz.1) > Int64(Self.previewMaxPixels) {
+          errors.append("preview.png 总像素超出限制（不能超过 2097152 像素）")
+        }
+      } else {
+        errors.append("preview.png 不是合法的 PNG 图片")
+      }
+    }
+
+    var referenced = Set<String>()
+    if let sblob = files["skin.yaml"] {
+      referenced = checkSkin(sblob, files)
+    }
+    for name in files.keys.sorted() {
+      if Self.isPngName(name) && name != "preview.png" && !referenced.contains(name) {
+        errors.append("\(name) 未被 skin.yaml 引用")
+      }
+    }
   }
 
   private mutating func checkPunct(_ data: Data) {

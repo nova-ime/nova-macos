@@ -35,8 +35,8 @@
     "on_idle"
   ],
   "theme_fields": {
-    "top": ["version", "name", "author", "appearance", "font", "shape", "colors"],
-    "font": ["face", "mono", "size"],
+    "top": ["version", "name", "author", "appearance", "font", "shape", "layout", "style", "colors"],
+    "font": ["face", "latin", "mono", "size", "preedit_size"],
     "shape": [
       "card_radius",
       "chip_radius",
@@ -44,7 +44,35 @@
       "chip_padding",
       "column_gap",
       "row_height",
-      "chip_height"
+      "chip_height",
+      "selected_char",
+      "preview_alt"
+    ],
+    "layout": [
+      "mode",
+      "backdrop",
+      "preedit_position",
+      "preedit_gap",
+      "edge",
+      "column_gap",
+      "row_height",
+      "chip_height",
+      "item_gap",
+      "candidate_direction"
+    ],
+    "style": [
+      "card_radius",
+      "chip_radius",
+      "chip_padding",
+      "connector",
+      "branch",
+      "divider",
+      "syllable_separator",
+      "selected_char",
+      "preview_alt",
+      "candidate_container",
+      "highlight",
+      "label_format"
     ],
     "colors": [
       "blue",
@@ -60,7 +88,10 @@
       "text",
       "dim",
       "share",
-      "branch"
+      "branch",
+      "preedit",
+      "divider",
+      "connector"
     ]
   },
   "types": {

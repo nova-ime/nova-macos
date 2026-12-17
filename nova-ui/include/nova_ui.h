@@ -40,6 +40,9 @@ typedef enum {
   NOVA_COLOR_BLACK,      /* 焦点块上的字（历史名称，等价于 NOVA_COLOR_FOCUS_TEXT） */
   NOVA_COLOR_FOCUS_TEXT = NOVA_COLOR_BLACK,
   NOVA_COLOR_CHIP_TEXT,  /* 蓝、橙、紫、绿词块上的字（主题里是 chip_text；默认白） */
+  NOVA_COLOR_PREEDIT,    /* 编码/拼音行文字（可选，未设时回退 PRIMARY） */
+  NOVA_COLOR_DIVIDER,    /* 编码行与候选区分割线（可选，未设时回退 BRANCH） */
+  NOVA_COLOR_CONNECTOR,  /* 词块间连接线统一色（可选，未设时跟随右侧词块语义色） */
   NOVA_COLOR_COUNT
 } NovaUIColor;
 
@@ -60,6 +63,8 @@ double nova_ui_font_size(NovaUIFont font, double body_size);
 
 /* 文字测宽回调：text 是 UTF-8、以 NUL 结尾；返回按该角色字体排版后的宽度。 */
 typedef double (*NovaUIMeasureFn)(const char* text, NovaUIFont font, void* user);
+/* V2 测宽回调：直接传入精确逻辑字号，消除各平台重复换算字号。 */
+typedef double (*NovaUIMeasureFnV2)(const char* text, NovaUIFont font, double font_size, void* user);
 
 /* ---- 数据模型 ---- */
 
@@ -201,6 +206,47 @@ typedef enum {
   NOVA_PREVIEW_ALT_SOLID = 1   /* 无虚线：预测列备选格与焦点备选格同为实底 */
 } NovaUIPreviewAltStyle;
 
+typedef enum {
+  NOVA_LAYOUT_SEGMENTED = 0, /* 分词词块树（v1 默认） */
+  NOVA_LAYOUT_CLASSIC = 1    /* 传统候选列表（v2 预留，v1 降级为 segmented） */
+} NovaUILayoutMode;
+
+typedef enum {
+  NOVA_BACKDROP_AUTO = 0,    /* 默认：仅普通列表画底板，分词悬浮无整窗底板 */
+  NOVA_BACKDROP_PANEL = 1,   /* 整窗统一画底板 */
+  NOVA_BACKDROP_MAIN_ROW = 2 /* 仅主词块行与编码行画底板，备选列浮出 */
+} NovaUIBackdrop;
+
+typedef enum {
+  NOVA_PREEDIT_AUTO = 0, /* 默认：编码/拼音行贴近插入光标 */
+  NOVA_PREEDIT_TOP = 1   /* 固定在候选区上方，整窗仍可上移到光标上方 */
+} NovaUIPreeditPosition;
+
+typedef enum {
+  NOVA_CONNECTOR_BAR = 0,  /* 默认：3px 实条 */
+  NOVA_CONNECTOR_LINE = 1, /* 1px 细线 */
+  NOVA_CONNECTOR_DOT = 2,  /* 居中 4px 圆点 */
+  NOVA_CONNECTOR_NONE = 3  /* 隐藏词块间连线 */
+} NovaUIConnectorStyle;
+
+typedef enum {
+  NOVA_BRANCH_ROUNDED = 0, /* 默认：圆角折线 */
+  NOVA_BRANCH_SQUARE = 1,  /* 直角折线 */
+  NOVA_BRANCH_NONE = 2     /* 隐藏分支线，仅保留缩进 */
+} NovaUIBranchStyle;
+
+typedef enum {
+  NOVA_DIVIDER_NONE = 0, /* 默认：无分割线 */
+  NOVA_DIVIDER_LINE = 1  /* 编码行与候选区之间 1px 水平细线 */
+} NovaUIDividerStyle;
+
+typedef enum {
+  NOVA_SYLLABLE_SPACE = 0,      /* 默认：半字母宽空白 */
+  NOVA_SYLLABLE_APOSTROPHE = 1, /* 撇号 ' */
+  NOVA_SYLLABLE_DOT = 2,        /* 中圆点 · */
+  NOVA_SYLLABLE_NONE = 3        /* 紧凑无间隔 */
+} NovaUISyllableSeparator;
+
 typedef struct {
   double font_size; /* 正文字号 */
   int linear;       /* 普通列表横排 */
@@ -284,12 +330,43 @@ typedef struct {
   int hit_count;
 } NovaUILayoutView;
 
+typedef struct {
+  int linear;        /* 普通列表是否横排（用户设置） */
+  int show_share;    /* 是否显示词频比例（用户设置） */
+  double max_width;
+  int upward;        /* 面板位于光标上方 */
+  double font_scale; /* 字号（pt）到面板逻辑像素的换算系数；<= 0 表示 1.0（Windows DirectWrite 传 96.0/72.0） */
+} NovaUILayoutOptions;
+
+/* 只读语义锚框：供皮肤几何计算、底板与分割线消费，避免反推 hits[]。 */
+typedef struct {
+  NovaUIRect panel_rect;      /* 内容外接矩形 (0, 0, width, height) */
+  NovaUIRect preedit_rect;    /* 编码/拼音行外接矩形；无编码行时全 0 */
+  NovaUIRect main_row_rect;   /* 编码行与全部主词块（含折行）外接矩形并四边各扩 edge；无词块时等同 panel_rect */
+  NovaUIRect candidates_rect; /* 候选/词块区域外接矩形；无候选时全 0 */
+  NovaUIRect backdrop_rect;   /* 底板矩形；has_backdrop 为 0 时全 0 */
+  int has_preedit;
+  int has_blocks;
+  int has_candidates;
+  int has_backdrop;
+  int upward;
+  int has_divider;
+  double divider_y;
+  double divider_left;
+  double divider_right;
+} NovaUIRegions;
+
 typedef struct NovaUILayout NovaUILayout;
+typedef struct NovaUITheme NovaUITheme;
 
 /* upward：放在光标上方时，词块贴着光标，备选往上长。max_width 是面板最大宽度，放不下时词块另起一排。 */
 NovaUILayout* nova_ui_layout_create(const NovaUIContent* content, const NovaUIStyle* style,
                                     NovaUIMeasureFn measure, void* user, double max_width, int upward);
+/* V2 排版入口：直接读取主题的全部 L0/L1/L2 字段并向测宽回调传入精确字号。theme 为 NULL 时使用默认主题。 */
+NovaUILayout* nova_ui_layout_create_v2(const NovaUIContent* content, const NovaUITheme* theme,
+                                       const NovaUILayoutOptions* options, NovaUIMeasureFnV2 measure, void* user);
 const NovaUILayoutView* nova_ui_layout_view(const NovaUILayout* layout);
+const NovaUIRegions* nova_ui_layout_regions(const NovaUILayout* layout);
 void nova_ui_layout_free(NovaUILayout* layout);
 
 /* 词块加满备选的高度，用来判断光标下方放不放得下。 */
@@ -319,7 +396,7 @@ typedef struct {
   const char* choices;   /* CHOICE 用，逗号分隔 */
 } NovaUIThemeField;
 
-typedef struct NovaUITheme NovaUITheme;
+/* 主题句柄定义见前文 forward declaration。 */
 
 const NovaUIThemeField* nova_ui_theme_fields(int* count);
 NovaUITheme* nova_ui_theme_new(void); /* 默认主题 */
@@ -335,8 +412,10 @@ const char* nova_ui_theme_get(NovaUITheme* theme, const char* key);
 int nova_ui_theme_set(NovaUITheme* theme, const char* key, const char* value);
 const char* nova_ui_theme_dump(NovaUITheme* theme);
 int nova_ui_theme_save(NovaUITheme* theme, const char* path); /* 先写临时文件再改名 */
-/* theme 为 NULL 时给默认颜色。 */
+/* theme 为 NULL 时给默认颜色。可选颜色未设时按规范回退对应基础语义色。 */
 void nova_ui_theme_color(const NovaUITheme* theme, NovaUIColor color, double rgba[4]);
+/* 可选颜色是否被显式设置（非可选颜色在 theme 非空时恒返回 1）。 */
+int nova_ui_theme_has_color(const NovaUITheme* theme, NovaUIColor color);
 /* 填 font_size 和形状；linear、show_share 不动。 */
 void nova_ui_theme_style(const NovaUITheme* theme, NovaUIStyle* style);
 /* 看不清的地方，一行一条；空串表示没问题：字和底色对比度不够、几种词块颜色太像。 */

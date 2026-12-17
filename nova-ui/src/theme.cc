@@ -1,6 +1,7 @@
 // 主题：读写主题文件、按主题给颜色和形状、检查对比度。C API 见 nova_ui.h 的「主题」一节。
 // 只认 yaml 的一个子集（见 nova_ui.h），所以不依赖 yaml 库，Windows 和 macOS 用同一份代码。
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "../include/nova_ui.h"
+#include "model.h"
 
 namespace fs = std::filesystem;
 
@@ -21,66 +23,146 @@ namespace {
 
 struct Field {
   NovaUIThemeField f;
-  NovaUIColor color;  // 只有 COLOR 用
+  NovaUIColor color;     // 只有 COLOR 用
+  const char* alias;     // 旧键名（如 shape/edge），没有为 nullptr
+  bool optional_color;   // 可选颜色（允许空串表示回退）
+  bool reserved;         // v1.5/v2 预留字段：parse/get/set 识别，不暴露在设置编辑表
+  double nonzero_min;    // 允许 0 表示自动，非 0 时的最小值（如 font/preedit_size）
 };
 
-// 文件里的顺序、设置面板里的顺序都按这张表。
+// 文件里的顺序、设置面板里的顺序都按这张表（reserved 字段除外）。
 const Field kFields[] = {
-    {{"name", "信息", "名字", "设置里显示的名字", NOVA_THEME_TEXT, 0, 0, 0, nullptr}, NOVA_COLOR_COUNT},
-    {{"author", "信息", "作者", "", NOVA_THEME_TEXT, 0, 0, 0, nullptr}, NOVA_COLOR_COUNT},
+    {{"name", "信息", "名字", "设置里显示的名字", NOVA_THEME_TEXT, 0, 0, 0, nullptr},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"author", "信息", "作者", "", NOVA_THEME_TEXT, 0, 0, 0, nullptr},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
     {{"appearance", "信息", "深浅", "dark 深色 / light 浅色；「跟随系统」时按它分组", NOVA_THEME_CHOICE, 0, 0, 0,
       "dark,light"},
-     NOVA_COLOR_COUNT},
-    {{"font/face", "字体", "正文字体", "空为系统字体；可写多个，逗号分隔，前面的优先", NOVA_THEME_TEXT, 0, 0, 0, nullptr},
-     NOVA_COLOR_COUNT},
-    {{"font/mono", "字体", "等宽字体", "序号、字母行用；空为系统等宽字体", NOVA_THEME_TEXT, 0, 0, 0, nullptr},
-     NOVA_COLOR_COUNT},
-    {{"font/size", "字体", "字号", "正文字号（点），序号和字母行按比例跟着变", NOVA_THEME_NUMBER, 10, 40, 1, nullptr},
-     NOVA_COLOR_COUNT},
-    {{"shape/card_radius", "形状", "底板圆角", "普通候选列表底板的圆角", NOVA_THEME_NUMBER, 0, 24, 1, nullptr},
-     NOVA_COLOR_COUNT},
-    {{"shape/chip_radius", "形状", "词块圆角", "词块、备选格的圆角", NOVA_THEME_NUMBER, 0, 16, 1, nullptr},
-     NOVA_COLOR_COUNT},
-    {{"shape/edge", "形状", "四周留白", "", NOVA_THEME_NUMBER, 2, 30, 1, nullptr}, NOVA_COLOR_COUNT},
-    {{"shape/chip_padding", "形状", "词块左右留白", "", NOVA_THEME_NUMBER, 2, 24, 1, nullptr}, NOVA_COLOR_COUNT},
-    {{"shape/column_gap", "形状", "词块间距", "", NOVA_THEME_NUMBER, 0, 40, 1, nullptr}, NOVA_COLOR_COUNT},
-    {{"shape/row_height", "形状", "行高", "行高是字号的几倍", NOVA_THEME_NUMBER, 1.1, 2.5, 0.05, nullptr},
-     NOVA_COLOR_COUNT},
-    {{"shape/chip_height", "形状", "词块高度", "词块高是字号的几倍", NOVA_THEME_NUMBER, 1.1, 2.5, 0.05, nullptr},
-     NOVA_COLOR_COUNT},
-    {{"shape/selected_char", "形状", "单字选中", "invert 反色（焦点底字对调） / underline 下划线", NOVA_THEME_CHOICE, 0,
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+
+    // L0: 字体
+    {{"font/face", "字体", "主字体", "中文与正文默认字体；空为系统字体，可写多个逗号分隔", NOVA_THEME_TEXT, 0, 0, 0,
+      nullptr},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"font/latin", "字体", "英文字体", "正文与中英混排里的拉丁字母和数字；空则沿用主字体", NOVA_THEME_TEXT, 0, 0, 0,
+      nullptr},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"font/mono", "字体", "等宽字体", "序号、词频比例、编码/字母行用；空为系统等宽字体", NOVA_THEME_TEXT, 0, 0, 0,
+      nullptr},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"font/size", "字体", "候选字号", "候选与正文基准字号（点）", NOVA_THEME_NUMBER, 10, 40, 1, nullptr},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"font/preedit_size", "字体", "编码行字号", "编码/拼音行字号（点）；0 跟随候选字号，非 0 范围 8..40",
+      NOVA_THEME_NUMBER, 0, 40, 1, nullptr},
+     NOVA_COLOR_COUNT, nullptr, false, false, 8},
+
+    // L1: 布局
+    {{"layout/mode", "布局", "候选形态", "segmented 分词词块 / classic 传统列表（v2 预留）", NOVA_THEME_CHOICE, 0, 0, 0,
+      "segmented,classic"},
+     NOVA_COLOR_COUNT, nullptr, false, true, 0},
+    {{"layout/backdrop", "布局", "底板范围", "auto 仅列表有底板 / panel 整窗底板 / main_row 仅主词块行底板",
+      NOVA_THEME_CHOICE, 0, 0, 0, "auto,panel,main_row"},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"layout/preedit_position", "布局", "编码行位置", "auto 贴近光标 / top 固定在候选上方", NOVA_THEME_CHOICE, 0, 0,
+      0, "auto,top"},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"layout/preedit_gap", "布局", "编码与候选间距", "编码行与候选区之间的垂直间距（逻辑像素）", NOVA_THEME_NUMBER, 0,
+      64, 1, nullptr},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"layout/edge", "布局", "四周留白", "", NOVA_THEME_NUMBER, 2, 30, 1, nullptr},
+     NOVA_COLOR_COUNT, "shape/edge", false, false, 0},
+    {{"layout/column_gap", "布局", "词块间距", "", NOVA_THEME_NUMBER, 0, 40, 1, nullptr},
+     NOVA_COLOR_COUNT, "shape/column_gap", false, false, 0},
+    {{"layout/row_height", "布局", "行高", "行高是字号的几倍", NOVA_THEME_NUMBER, 1.1, 2.5, 0.05, nullptr},
+     NOVA_COLOR_COUNT, "shape/row_height", false, false, 0},
+    {{"layout/chip_height", "布局", "词块高度", "词块高是字号的几倍", NOVA_THEME_NUMBER, 1.1, 2.5, 0.05, nullptr},
+     NOVA_COLOR_COUNT, "shape/chip_height", false, false, 0},
+    {{"layout/item_gap", "布局", "候选项间距", "v1.5 预留", NOVA_THEME_NUMBER, 0, 24, 1, nullptr},
+     NOVA_COLOR_COUNT, nullptr, false, true, 0},
+    {{"layout/candidate_direction", "布局", "备选排列方向", "v2 预留：vertical 竖排 / horizontal 横排",
+      NOVA_THEME_CHOICE, 0, 0, 0, "vertical,horizontal"},
+     NOVA_COLOR_COUNT, nullptr, false, true, 0},
+
+    // L2: 样式
+    {{"style/card_radius", "样式", "底板圆角", "底板的圆角", NOVA_THEME_NUMBER, 0, 24, 1, nullptr},
+     NOVA_COLOR_COUNT, "shape/card_radius", false, false, 0},
+    {{"style/chip_radius", "样式", "词块圆角", "词块、备选格的圆角", NOVA_THEME_NUMBER, 0, 16, 1, nullptr},
+     NOVA_COLOR_COUNT, "shape/chip_radius", false, false, 0},
+    {{"style/chip_padding", "样式", "词块左右留白", "", NOVA_THEME_NUMBER, 2, 24, 1, nullptr},
+     NOVA_COLOR_COUNT, "shape/chip_padding", false, false, 0},
+    {{"style/connector", "样式", "词块连接线", "bar 粗条 / line 细线 / dot 圆点 / none 隐藏", NOVA_THEME_CHOICE, 0, 0,
+      0, "bar,line,dot,none"},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"style/branch", "样式", "树分支线", "rounded 圆角折线 / square 直角折线 / none 隐藏", NOVA_THEME_CHOICE, 0, 0, 0,
+      "rounded,square,none"},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"style/divider", "样式", "分割线", "none 无 / line 编码行与候选区间水平细线", NOVA_THEME_CHOICE, 0, 0, 0,
+      "none,line"},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"style/syllable_separator", "样式", "音节间隔", "space 空白 / apostrophe 撇号 / dot 中圆点 / none 无间隔",
+      NOVA_THEME_CHOICE, 0, 0, 0, "space,apostrophe,dot,none"},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"style/selected_char", "样式", "单字选中", "invert 反色（焦点底字对调） / underline 下划线", NOVA_THEME_CHOICE, 0,
       0, 0, "invert,underline"},
-     NOVA_COLOR_COUNT},
-    {{"shape/preview_alt", "形状", "预测候选列", "自动挂出的预测列样式：dashed 虚线框 / solid 无虚线",
+     NOVA_COLOR_COUNT, "shape/selected_char", false, false, 0},
+    {{"style/preview_alt", "样式", "预测候选列", "自动挂出的预测列样式：dashed 虚线框 / solid 无虚线",
       NOVA_THEME_CHOICE, 0, 0, 0, "dashed,solid"},
-     NOVA_COLOR_COUNT},
-    {{"colors/blue", "颜色", "普通词块", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_BLUE},
+     NOVA_COLOR_COUNT, "shape/preview_alt", false, false, 0},
+    {{"style/candidate_container", "样式", "候选列容器", "v1.5 预留：pills 独立胶囊 / card 连续卡片", NOVA_THEME_CHOICE,
+      0, 0, 0, "pills,card"},
+     NOVA_COLOR_COUNT, nullptr, false, true, 0},
+    {{"style/highlight", "样式", "候选高亮样式", "v1.5 预留：fill / indicator / border / text", NOVA_THEME_CHOICE, 0, 0,
+      0, "fill,indicator,border,text"},
+     NOVA_COLOR_COUNT, nullptr, false, true, 0},
+    {{"style/label_format", "样式", "序号格式", "v1.5 预留：plain / dot / none", NOVA_THEME_CHOICE, 0, 0, 0,
+      "plain,dot,none"},
+     NOVA_COLOR_COUNT, nullptr, false, true, 0},
+
+    // L0: 颜色
+    {{"colors/blue", "颜色", "普通词块", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_BLUE, nullptr, false, false, 0},
     {{"colors/purple", "颜色", "改过的词", "Nova 结合上下文改过的词", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
-     NOVA_COLOR_PURPLE},
-    {{"colors/orange", "颜色", "拿不准的词", "多在打错键时出现", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_ORANGE},
-    {{"colors/green", "颜色", "选过的词", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_GREEN},
-    {{"colors/chip_text", "颜色", "词块上的字", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_CHIP_TEXT},
-    {{"colors/focus", "颜色", "焦点词块", "也是字母行光标的颜色", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_FOCUS},
-    {{"colors/focus_text", "颜色", "焦点上的字", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_FOCUS_TEXT},
+     NOVA_COLOR_PURPLE, nullptr, false, false, 0},
+    {{"colors/orange", "颜色", "拿不准的词", "多在打错键时出现", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_ORANGE, nullptr, false, false, 0},
+    {{"colors/green", "颜色", "选过的词", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_GREEN, nullptr, false, false, 0},
+    {{"colors/chip_text", "颜色", "词块上的字", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_CHIP_TEXT, nullptr, false, false, 0},
+    {{"colors/focus", "颜色", "焦点词块", "也是字母行光标的颜色", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_FOCUS, nullptr, false, false, 0},
+    {{"colors/focus_text", "颜色", "焦点上的字", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_FOCUS_TEXT, nullptr, false, false, 0},
     {{"colors/alt_fill", "颜色", "备选格", "备选格、字母行的底色", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
-     NOVA_COLOR_ALT_FILL},
-    {{"colors/alt_hover", "颜色", "悬停的备选格", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_ALT_HOVER},
-    {{"colors/card", "颜色", "列表底板", "普通候选列表和状态消息的底色", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
-     NOVA_COLOR_CARD},
-    {{"colors/text", "颜色", "文字", "备选、列表里的字", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_PRIMARY},
-    {{"colors/dim", "颜色", "次要文字", "序号、注释、没盖到的字母", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
-     NOVA_COLOR_DIM},
-    {{"colors/share", "颜色", "词频比例", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_SHARE},
-    {{"colors/branch", "颜色", "分支线", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr}, NOVA_COLOR_BRANCH},
+     NOVA_COLOR_ALT_FILL, nullptr, false, false, 0},
+    {{"colors/alt_hover", "颜色", "悬停的备选格", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_ALT_HOVER, nullptr, false, false, 0},
+    {{"colors/card", "颜色", "底板", "普通候选列表、状态消息与底板模式的底色", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_CARD, nullptr, false, false, 0},
+    {{"colors/text", "颜色", "文字", "备选、列表里的字", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_PRIMARY, nullptr, false, false, 0},
+    {{"colors/dim", "颜色", "次要文字", "序号、注释、音节分隔符、没盖到的字母", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_DIM, nullptr, false, false, 0},
+    {{"colors/share", "颜色", "词频比例", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_SHARE, nullptr, false, false, 0},
+    {{"colors/branch", "颜色", "分支线", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_BRANCH, nullptr, false, false, 0},
+    {{"colors/preedit", "颜色", "编码行文字", "可选；留空回退文字色", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_PREEDIT, nullptr, true, false, 0},
+    {{"colors/divider", "颜色", "分割线", "可选；留空回退分支线色", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_DIVIDER, nullptr, true, false, 0},
+    {{"colors/connector", "颜色", "词块连接线", "可选；留空跟随右侧词块语义色", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_CONNECTOR, nullptr, true, false, 0},
 };
-constexpr int kFieldCount = sizeof(kFields) / sizeof(kFields[0]);
 
 // 两种词块颜色在 CIE Lab 里的距离小于这个值，就算「太像」。
 constexpr double kToneDistance = 15;
 
 const Field* FindField(const std::string& key) {
-  for (const auto& field : kFields)
+  for (const auto& field : kFields) {
     if (key == field.f.key) return &field;
+    if (field.alias && key == field.alias) return &field;
+  }
   return nullptr;
 }
 
@@ -196,28 +278,49 @@ std::string Utf8Of(const fs::path& path) {
 }  // namespace
 
 struct NovaUITheme {
-  std::map<std::string, std::string> text;  // TEXT、CHOICE
-  std::map<std::string, double> number;
+  std::map<std::string, std::string> text;  // TEXT、CHOICE（规范键）
+  std::map<std::string, double> number;     // NUMBER（规范键）
   double colors[NOVA_COLOR_COUNT][4];
+  std::array<bool, NOVA_COLOR_COUNT> color_set{};
   std::string problems, dumped, checked;
 
   NovaUITheme() {
-    for (int i = 0; i < NOVA_COLOR_COUNT; i++) nova_ui_default_color(static_cast<NovaUIColor>(i), colors[i]);
+    for (int i = 0; i < NOVA_COLOR_COUNT; i++) {
+      nova_ui_default_color(static_cast<NovaUIColor>(i), colors[i]);
+      color_set[i] = (i != NOVA_COLOR_PREEDIT && i != NOVA_COLOR_DIVIDER && i != NOVA_COLOR_CONNECTOR);
+    }
     text["name"] = "深色";
     text["author"] = "nova-ime";
     text["appearance"] = "dark";
     text["font/face"] = "";
+    text["font/latin"] = "";
     text["font/mono"] = "";
     number["font/size"] = 15;
-    number["shape/card_radius"] = 10;
-    number["shape/chip_radius"] = 6;
-    number["shape/edge"] = 10;
-    number["shape/chip_padding"] = 8;
-    number["shape/column_gap"] = 12;
-    number["shape/row_height"] = 1.5;
-    number["shape/chip_height"] = 1.6;
-    text["shape/selected_char"] = "invert";
-    text["shape/preview_alt"] = "dashed";
+    number["font/preedit_size"] = 0;
+
+    text["layout/mode"] = "segmented";
+    text["layout/backdrop"] = "auto";
+    text["layout/preedit_position"] = "auto";
+    number["layout/preedit_gap"] = 6;
+    number["layout/edge"] = 10;
+    number["layout/column_gap"] = 12;
+    number["layout/row_height"] = 1.5;
+    number["layout/chip_height"] = 1.6;
+    number["layout/item_gap"] = 3;
+    text["layout/candidate_direction"] = "vertical";
+
+    number["style/card_radius"] = 10;
+    number["style/chip_radius"] = 6;
+    number["style/chip_padding"] = 8;
+    text["style/connector"] = "bar";
+    text["style/branch"] = "rounded";
+    text["style/divider"] = "none";
+    text["style/syllable_separator"] = "space";
+    text["style/selected_char"] = "invert";
+    text["style/preview_alt"] = "dashed";
+    text["style/candidate_container"] = "pills";
+    text["style/highlight"] = "fill";
+    text["style/label_format"] = "plain";
   }
 
   // 返回 false 时不改。
@@ -237,13 +340,21 @@ struct NovaUITheme {
         char* end = nullptr;
         const double v = std::strtod(value.c_str(), &end);
         if (value.empty() || *end != '\0' || !std::isfinite(v)) return false;
-        number[field.f.key] = std::clamp(v, field.f.min, field.f.max);
+        double clamped = std::clamp(v, field.f.min, field.f.max);
+        if (field.nonzero_min > 0 && clamped > 0 && clamped < field.nonzero_min) clamped = field.nonzero_min;
+        number[field.f.key] = clamped;
         return true;
       }
       case NOVA_THEME_COLOR: {
+        if (field.optional_color && value.empty()) {
+          color_set[field.color] = false;
+          nova_ui_default_color(field.color, colors[field.color]);
+          return true;
+        }
         double rgba[4];
         if (!ParseColor(value, rgba)) return false;
         std::copy(rgba, rgba + 4, colors[field.color]);
+        color_set[field.color] = true;
         return true;
       }
     }
@@ -253,7 +364,9 @@ struct NovaUITheme {
   std::string Get(const Field& field) const {
     switch (field.f.kind) {
       case NOVA_THEME_NUMBER: return FormatNumber(number.at(field.f.key));
-      case NOVA_THEME_COLOR: return FormatColor(colors[field.color]);
+      case NOVA_THEME_COLOR:
+        if (field.optional_color && !color_set[field.color]) return "";
+        return FormatColor(colors[field.color]);
       default: return text.at(field.f.key);
     }
   }
@@ -264,10 +377,12 @@ extern "C" {
 const NovaUIThemeField* nova_ui_theme_fields(int* count) {
   static std::vector<NovaUIThemeField> fields = [] {
     std::vector<NovaUIThemeField> out;
-    for (const auto& field : kFields) out.push_back(field.f);
+    for (const auto& field : kFields) {
+      if (!field.reserved && !field.optional_color) out.push_back(field.f);
+    }
     return out;
   }();
-  if (count) *count = kFieldCount;
+  if (count) *count = static_cast<int>(fields.size());
   return fields.data();
 }
 
@@ -278,6 +393,7 @@ NovaUITheme* nova_ui_theme_parse(const char* yaml) {
   std::istringstream in(yaml ? yaml : "");
   std::string line, section;
   int number = 0;
+  std::map<std::string, bool> canonical_seen;
   auto problem = [&](const std::string& what) {
     theme->problems += "第 " + std::to_string(number) + " 行：" + what + "\n";
   };
@@ -311,7 +427,13 @@ NovaUITheme* nova_ui_theme_parse(const char* yaml) {
       problem(full + " 的引号没有闭合");
       continue;
     }
-    if (!theme->Set(*field, value)) problem(full + " 的值不对：" + value);
+    const bool is_canonical = (full == field->f.key);
+    if (!is_canonical && canonical_seen[field->f.key]) continue;  // 规范键优先于旧别名
+    if (!theme->Set(*field, value)) {
+      problem(full + " 的值不对：" + value);
+    } else if (is_canonical) {
+      canonical_seen[field->f.key] = true;
+    }
   }
   return theme;
 }
@@ -356,6 +478,8 @@ const char* nova_ui_theme_dump(NovaUITheme* theme) {
       "version: 1\n";
   std::string section;
   for (const auto& field : kFields) {
+    if (field.reserved) continue;
+    if (field.optional_color && !theme->color_set[field.color]) continue;
     const std::string key = field.f.key;
     const size_t slash = key.find('/');
     const std::string group = slash == std::string::npos ? "" : key.substr(0, slash);
@@ -392,10 +516,25 @@ int nova_ui_theme_save(NovaUITheme* theme, const char* path) {
   return error ? 0 : 1;
 }
 
+int nova_ui_theme_has_color(const NovaUITheme* theme, NovaUIColor color) {
+  if (!theme || color < 0 || color >= NOVA_COLOR_COUNT) return 0;
+  return theme->color_set[color] ? 1 : 0;
+}
+
 void nova_ui_theme_color(const NovaUITheme* theme, NovaUIColor color, double rgba[4]) {
   if (!theme || color < 0 || color >= NOVA_COLOR_COUNT) {
     nova_ui_default_color(color, rgba);
     return;
+  }
+  if (!theme->color_set[color]) {
+    if (color == NOVA_COLOR_PREEDIT) {
+      std::copy(theme->colors[NOVA_COLOR_PRIMARY], theme->colors[NOVA_COLOR_PRIMARY] + 4, rgba);
+      return;
+    }
+    if (color == NOVA_COLOR_DIVIDER || color == NOVA_COLOR_CONNECTOR) {
+      std::copy(theme->colors[NOVA_COLOR_BRANCH], theme->colors[NOVA_COLOR_BRANCH] + 4, rgba);
+      return;
+    }
   }
   std::copy(theme->colors[color], theme->colors[color] + 4, rgba);
 }
@@ -404,17 +543,17 @@ void nova_ui_theme_style(const NovaUITheme* theme, NovaUIStyle* style) {
   if (!theme || !style) return;
   const auto& n = theme->number;
   style->font_size = n.at("font/size");
-  style->card_radius = n.at("shape/card_radius");
-  style->chip_radius = n.at("shape/chip_radius");
-  style->edge = n.at("shape/edge");
-  style->chip_padding = n.at("shape/chip_padding");
-  style->column_gap = n.at("shape/column_gap");
-  style->row_height = n.at("shape/row_height");
-  style->chip_height = n.at("shape/chip_height");
+  style->card_radius = n.at("style/card_radius");
+  style->chip_radius = n.at("style/chip_radius");
+  style->edge = n.at("layout/edge");
+  style->chip_padding = n.at("style/chip_padding");
+  style->column_gap = n.at("layout/column_gap");
+  style->row_height = n.at("layout/row_height");
+  style->chip_height = n.at("layout/chip_height");
   style->selected_char_style =
-      theme->text.at("shape/selected_char") == "underline" ? NOVA_SELECTED_CHAR_UNDERLINE : NOVA_SELECTED_CHAR_INVERT;
+      theme->text.at("style/selected_char") == "underline" ? NOVA_SELECTED_CHAR_UNDERLINE : NOVA_SELECTED_CHAR_INVERT;
   style->preview_alt_style =
-      theme->text.at("shape/preview_alt") == "solid" ? NOVA_PREVIEW_ALT_SOLID : NOVA_PREVIEW_ALT_DASHED;
+      theme->text.at("style/preview_alt") == "solid" ? NOVA_PREVIEW_ALT_SOLID : NOVA_PREVIEW_ALT_DASHED;
   // 0 表示默认值，主题里写 0 的圆角要真的是 0。
   if (style->card_radius == 0) style->card_radius = 1e-9;
   if (style->chip_radius == 0) style->chip_radius = 1e-9;
@@ -463,6 +602,55 @@ const char* nova_ui_theme_check(NovaUITheme* theme) {
 }
 
 }  // extern "C"
+
+namespace nova {
+
+void FillResolvedThemeStyle(const NovaUITheme* theme, ResolvedThemeStyle* out) {
+  if (!out) return;
+  *out = ResolvedThemeStyle{};
+  if (!theme) return;
+  const auto& n = theme->number;
+  const auto& t = theme->text;
+  out->font_size = n.at("font/size");
+  out->preedit_size = n.at("font/preedit_size");
+  out->card_radius = n.at("style/card_radius");
+  out->chip_radius = n.at("style/chip_radius");
+  out->edge = n.at("layout/edge");
+  out->chip_padding = n.at("style/chip_padding");
+  out->column_gap = n.at("layout/column_gap");
+  out->row_height = n.at("layout/row_height");
+  out->chip_height = n.at("layout/chip_height");
+  out->preedit_gap = n.at("layout/preedit_gap");
+  out->selected_char_style =
+      t.at("style/selected_char") == "underline" ? NOVA_SELECTED_CHAR_UNDERLINE : NOVA_SELECTED_CHAR_INVERT;
+  out->preview_alt_style =
+      t.at("style/preview_alt") == "solid" ? NOVA_PREVIEW_ALT_SOLID : NOVA_PREVIEW_ALT_DASHED;
+  out->mode = t.at("layout/mode") == "classic" ? NOVA_LAYOUT_CLASSIC : NOVA_LAYOUT_SEGMENTED;
+  const std::string& backdrop = t.at("layout/backdrop");
+  if (backdrop == "panel") out->backdrop = NOVA_BACKDROP_PANEL;
+  else if (backdrop == "main_row") out->backdrop = NOVA_BACKDROP_MAIN_ROW;
+  else out->backdrop = NOVA_BACKDROP_AUTO;
+  out->preedit_position = t.at("layout/preedit_position") == "top" ? NOVA_PREEDIT_TOP : NOVA_PREEDIT_AUTO;
+  const std::string& connector = t.at("style/connector");
+  if (connector == "line") out->connector = NOVA_CONNECTOR_LINE;
+  else if (connector == "dot") out->connector = NOVA_CONNECTOR_DOT;
+  else if (connector == "none") out->connector = NOVA_CONNECTOR_NONE;
+  else out->connector = NOVA_CONNECTOR_BAR;
+  const std::string& branch = t.at("style/branch");
+  if (branch == "square") out->branch = NOVA_BRANCH_SQUARE;
+  else if (branch == "none") out->branch = NOVA_BRANCH_NONE;
+  else out->branch = NOVA_BRANCH_ROUNDED;
+  out->divider = t.at("style/divider") == "line" ? NOVA_DIVIDER_LINE : NOVA_DIVIDER_NONE;
+  const std::string& sep = t.at("style/syllable_separator");
+  if (sep == "apostrophe") out->syllable_separator = NOVA_SYLLABLE_APOSTROPHE;
+  else if (sep == "dot") out->syllable_separator = NOVA_SYLLABLE_DOT;
+  else if (sep == "none") out->syllable_separator = NOVA_SYLLABLE_NONE;
+  else out->syllable_separator = NOVA_SYLLABLE_SPACE;
+  out->has_preedit_color = theme->color_set[NOVA_COLOR_PREEDIT];
+  out->has_connector_color = theme->color_set[NOVA_COLOR_CONNECTOR];
+}
+
+}  // namespace nova
 
 struct NovaUIThemeList {
   std::vector<std::string> strings;  // 拥有 entries 里的字符串

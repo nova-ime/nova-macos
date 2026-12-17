@@ -1,0 +1,168 @@
+{
+  "$comment": "Nova Appearance API v1 — Single Source of Truth for optional static skin.yaml and package image budgets.",
+  "spec_version": 1,
+  "yaml_version": 1,
+  "min_nova": "1.0.7",
+  "limits": {
+    "manifest_max_bytes": 65536,
+    "theme_yaml_max_bytes": 65536,
+    "skin_yaml_max_bytes": 16384,
+    "readme_max_bytes": 262144,
+    "png_max_edge_px": 2048,
+    "skin_total_png_bytes": 8388608,
+    "skin_total_png_pixels": 4194304,
+    "max_decorations": 16,
+    "max_repeat_instances": 128,
+    "preview_png_max_bytes": 2097152,
+    "preview_png_max_edge_px": 2048,
+    "preview_png_max_pixels": 2097152,
+    "blank_frame_retention_ms": 750
+  },
+  "legacy_aliases": {
+    "padding": "frame_padding",
+    "layout": {
+      "target": "wrap",
+      "values": {
+        "classic": "panel",
+        "layered": "main_row"
+      }
+    }
+  },
+  "fields": {
+    "version": {
+      "kind": "int",
+      "required": true,
+      "min": 1,
+      "max": 1
+    },
+    "wrap": {
+      "kind": "choice",
+      "required": false,
+      "choices": ["panel", "main_row"],
+      "default": "panel",
+      "note": "panel 包裹整窗；main_row 仅包裹编码行与全部主词块（含多排折行），备选列与预测列在框外"
+    },
+    "frame": {
+      "kind": "png_file",
+      "required": true,
+      "note": "根目录 PNG 文件名，必须列于 manifest.yaml 的 files 映射"
+    },
+    "slice": {
+      "kind": "int_insets",
+      "length": 4,
+      "required": true,
+      "min": 0,
+      "max": 2048,
+      "constraints": [
+        "slice[0] + slice[2] < frame_image_width",
+        "slice[1] + slice[3] < frame_image_height"
+      ]
+    },
+    "frame_padding": {
+      "kind": "int_insets",
+      "length": 4,
+      "required": false,
+      "min": 0,
+      "max": 256,
+      "default": [0, 0, 0, 0],
+      "note": "相对内容矩形四边外扩的逻辑像素留白，仅在静态皮肤生效时叠加"
+    },
+    "min_width": {
+      "kind": "int",
+      "required": false,
+      "min": 0,
+      "max": 2048,
+      "default": 0
+    },
+    "frame_height": {
+      "kind": "int",
+      "required": false,
+      "min": 0,
+      "max": 2048,
+      "default": 0,
+      "formula": "fh = max(H + T + B, frame_height); extra = fh - (H + T + B); top_extra = (T + B > 0) ? floor(extra * T / (T + B)) : floor(extra / 2); bottom_extra = extra - top_extra"
+    },
+    "decorations": {
+      "kind": "inline_map_list",
+      "required": false,
+      "max_items": 16,
+      "item_fields": {
+        "image": {
+          "kind": "png_file",
+          "required": true
+        },
+        "side": {
+          "kind": "choice",
+          "required": true,
+          "choices": ["left", "right", "top", "bottom"]
+        },
+        "mode": {
+          "kind": "choice",
+          "required": false,
+          "choices": ["start", "center", "end", "repeat", "space-between", "stretch"],
+          "side_restrictions": {
+            "left": ["start", "center", "end"],
+            "right": ["start", "center", "end"]
+          },
+          "default": "center"
+        },
+        "layer": {
+          "kind": "choice",
+          "required": false,
+          "choices": ["background", "foreground"],
+          "default": "foreground"
+        },
+        "width": {
+          "kind": "int",
+          "required": false,
+          "min": 1,
+          "max": 512,
+          "note": "省略取原图宽度；计算高度 width * img_h / img_w 不得超过 512"
+        },
+        "x": {
+          "kind": "int",
+          "required": false,
+          "min": -512,
+          "max": 512,
+          "default": 0
+        },
+        "y": {
+          "kind": "int",
+          "required": false,
+          "min": -512,
+          "max": 512,
+          "default": 0
+        },
+        "opacity": {
+          "kind": "int",
+          "required": false,
+          "min": 0,
+          "max": 100,
+          "default": 100
+        },
+        "spacing": {
+          "kind": "int",
+          "required": false,
+          "min": 4,
+          "max": 2048,
+          "default": 64
+        },
+        "count": {
+          "kind": "int",
+          "required": false,
+          "min": 2,
+          "max": 64,
+          "default": 3
+        },
+        "avoid": {
+          "kind": "choice",
+          "required": false,
+          "choices": ["none", "left", "right", "top", "bottom"],
+          "default": "none",
+          "runtime_ignored": true,
+          "note": "编辑器回读避让提示，运行时绘制忽略，严格按 frame_padding 排版"
+        }
+      }
+    }
+  }
+}
