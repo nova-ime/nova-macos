@@ -626,11 +626,12 @@ class Layout {
     double tier_width = 0;
     bool has_focus = false;
     for (int i = 0; i < content.block_count; i++) has_focus = has_focus || content.blocks[i].focused;
-    int label = 1;
+    const int start = content.alt_label_start >= 1 ? content.alt_label_start : 1;
+    int label = start;
     for (int index = 0; index < content.block_count; index++) {
       const NovaUIBlock& block = content.blocks[index];
       const bool shows = has_focus ? block.focused : block.overview;
-      Column column = Measure(block, index, has_focus ? 1 : label, shows);
+      Column column = Measure(block, index, has_focus ? start : label, shows);
       if (shows && !has_focus) label += block.alt_count;
       if (tiers.empty() || tier_width + column.chip_width > limit) {
         tiers.emplace_back();

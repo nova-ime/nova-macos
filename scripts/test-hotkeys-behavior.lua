@@ -946,6 +946,63 @@ do
         "F3 clicking a letter selects its char, mark=" .. tostring(ctx:get_property("nova_char_at")))
 end
 
+-- G. number_one_commits: true (keys.yaml 开关：树模式下 1 上屏首选、2-9 选第 1-8 备选，列表模式不变)
+do
+    local hotkeys = require("nova_hotkeys")
+    local noc_dir = tmp_root .. "/keymap-noc"
+    os.execute('mkdir -p "' .. noc_dir .. '"')
+    write_file(noc_dir .. "/keys.yaml", "number_one_commits: true\n")
+
+    local env, ctx, st = make_env({ input = "gvdhannq", gen = "90" })
+    ctx:set_property("nova_keymap_dirs", noc_dir .. "\n")
+    ctx:set_property("nova_tree", make_sample_tree(nil))
+    check(hotkeys.number_one_commits(ctx) == true, "G1 number_one_commits enabled from keys.yaml")
+    local rc = tree_keys.func(make_key(string.byte("1")), env)
+    check(rc == 1 and st.commit_calls() == 1 and st.committed_texts[1] == "归档按钮",
+        string.format("G1 digit 1 overview commits: rc=%s calls=%d text=%s",
+            tostring(rc), st.commit_calls(), tostring(st.committed_texts[1])))
+
+    -- Overview: digit 2 selects alt 1 ("柜当")
+    local env2, ctx2, st2 = make_env({ input = "gvdhannq", gen = "90" })
+    ctx2:set_property("nova_keymap_dirs", noc_dir .. "\n")
+    ctx2:set_property("nova_tree", make_sample_tree(nil))
+    local rc2 = tree_keys.func(make_key(string.byte("2")), env2)
+    check(rc2 == 1 and (ctx2:get_property("nova_pins") or ""):find("0:4:gvdh:h:柜当", 1, true) ~= nil,
+        string.format("G2 digit 2 overview pins alt 1: rc=%s pins=%s",
+            tostring(rc2), tostring(ctx2:get_property("nova_pins"))))
+
+    -- Focused block 2: digit 1 commits whole sentence & clears focus; digit 2 selects block 2 alt 1 ("暗牛")
+    local env3, ctx3, st3 = make_env({ input = "gvdhannq", gen = "90" })
+    ctx3:set_property("nova_keymap_dirs", noc_dir .. "\n")
+    ctx3:set_property("nova_tree", make_sample_tree(2))
+    ctx3:set_property("nova_cursor", "8")
+    local rc3 = tree_keys.func(make_key(string.byte("1")), env3)
+    check(rc3 == 1 and st3.commit_calls() == 1 and st3.committed_texts[1] == "归档按钮"
+            and (ctx3:get_property("nova_cursor") or "") == "",
+        string.format("G3 digit 1 focused commits: rc=%s calls=%d cursor=%s",
+            tostring(rc3), st3.commit_calls(), tostring(ctx3:get_property("nova_cursor"))))
+
+    local env4, ctx4 = make_env({ input = "gvdhannq", gen = "90" })
+    ctx4:set_property("nova_keymap_dirs", noc_dir .. "\n")
+    ctx4:set_property("nova_tree", make_sample_tree(2))
+    ctx4:set_property("nova_cursor", "8")
+    local rc4 = tree_keys.func(make_key(string.byte("2")), env4)
+    check(rc4 == 1 and (ctx4:get_property("nova_pins") or ""):find("4:8:annq:h:暗牛", 1, true) ~= nil,
+        string.format("G4 digit 2 focused pins block 2 alt 1: rc=%s pins=%s",
+            tostring(rc4), tostring(ctx4:get_property("nova_pins"))))
+
+    -- Disabled again: digit 1 pins alt 1 as default
+    local env5, ctx5, st5 = make_env({ input = "gvdhannq", gen = "91" })
+    ctx5:set_property("nova_keymap_dirs", "")
+    ctx5:set_property("nova_tree", make_sample_tree(nil))
+    check(hotkeys.number_one_commits(ctx5) == false, "G5 number_one_commits disabled when plugin unloaded")
+    local rc5 = tree_keys.func(make_key(string.byte("1")), env5)
+    check(rc5 == 1 and st5.commit_calls() == 0
+            and (ctx5:get_property("nova_pins") or ""):find("0:4:gvdh:h:柜当", 1, true) ~= nil,
+        string.format("G5 default digit 1 pins alt 1: rc=%s calls=%d pins=%s",
+            tostring(rc5), st5.commit_calls(), tostring(ctx5:get_property("nova_pins"))))
+end
+
 os.execute('rm -rf "' .. tmp_root .. '"')
 
 if failed > 0 then

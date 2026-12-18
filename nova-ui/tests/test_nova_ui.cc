@@ -1512,6 +1512,60 @@ static void TestSkinSpecAndArrange() {
   }
 }
 
+void TestAltLabelStart() {
+  // Overview mode with prop_alt_label_start = "2": labels and NOVA_ACTION_PIN start from 2.
+  {
+    std::string tree = Line("0o", 0, 4, "gvdh", "归档", {"柜当", "龟档"}) +
+                       Line("0o", 4, 8, "annq", "按钮", {"暗牛"});
+    NovaUIAssembleInput x = {};
+    x.input = "gvdhannq";
+    x.prop_tree = tree.c_str();
+    x.prop_alt_label_start = "2";
+    x.num_candidates = 1;
+    Assembled a(x);
+    CHECK(a.v->alt_label_start == 2);
+    Laid L(*a.v, 15, false, false, 900, false);
+    std::vector<int> pin_values;
+    for (int i = 0; i < L.v->hit_count; i++) {
+      if (L.v->hits[i].action == NOVA_ACTION_PIN) pin_values.push_back(L.v->hits[i].value);
+    }
+    CHECK(pin_values.size() == 3);
+    if (pin_values.size() == 3) {
+      CHECK(pin_values[0] == 2 && pin_values[1] == 3 && pin_values[2] == 4);
+    }
+    bool saw_label_1 = false, saw_label_2 = false, saw_label_4 = false;
+    for (int i = 0; i < L.v->run_count; i++) {
+      if (L.v->runs[i].font == NOVA_FONT_LABEL && L.v->runs[i].text) {
+        if (std::string(L.v->runs[i].text) == "1") saw_label_1 = true;
+        if (std::string(L.v->runs[i].text) == "2") saw_label_2 = true;
+        if (std::string(L.v->runs[i].text) == "4") saw_label_4 = true;
+      }
+    }
+    CHECK(!saw_label_1 && saw_label_2 && saw_label_4);
+  }
+
+  // Focused block with prop_alt_label_start = "2": focused block alts also start from 2.
+  {
+    std::string tree = Line("0o", 0, 4, "gvdh", "归档", {"柜当"}) +
+                       Line("0f", 4, 8, "annq", "按钮", {"暗牛", "按纽"});
+    NovaUIAssembleInput x = {};
+    x.input = "gvdhannq";
+    x.prop_tree = tree.c_str();
+    x.prop_alt_label_start = "2";
+    x.num_candidates = 1;
+    Assembled a(x);
+    Laid L(*a.v, 15, false, false, 900, false);
+    std::vector<int> pin_values;
+    for (int i = 0; i < L.v->hit_count; i++) {
+      if (L.v->hits[i].action == NOVA_ACTION_PIN) pin_values.push_back(L.v->hits[i].value);
+    }
+    CHECK(pin_values.size() == 2);
+    if (pin_values.size() == 2) {
+      CHECK(pin_values[0] == 2 && pin_values[1] == 3);
+    }
+  }
+}
+
 int main() {
   TestParse();
   TestPalette();
@@ -1530,6 +1584,7 @@ int main() {
   TestThemeV1AndAliases();
   TestLayoutV2AndRegions();
   TestSkinSpecAndArrange();
+  TestAltLabelStart();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

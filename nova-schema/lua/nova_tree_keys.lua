@@ -1308,6 +1308,7 @@ local function func(key, env)
         ctx:set_property("nova_list", open and "" or ctx.input)
         return 1
     end
+    local one_commits = hotkeys.number_one_commits(ctx) or ctx:get_property("nova_alt_label_start") == "2"
     local is_commit = code == SPACE or action == "commit"
     local is_digit = (code >= 0x31 and code <= 0x39) or code == SEMICOLON or (action == "select_num" and step >= 1 and step <= 9)
     local is_cycle = focused and (code == UP or code == DOWN or action == "cycle_alt")
@@ -1370,7 +1371,8 @@ local function func(key, env)
         end
         if not is_commit then return 2 end
     end
-    if is_commit then
+    local is_one_commit = one_commits and code == 0x31 and action ~= "select_num"
+    if is_commit or is_one_commit then
         -- 有打错键的原样字母块（标记 t）：第一次空格不上屏，先把多打、漏打的改法也算出来列成备选；
         -- 再按一次空格原样上屏，见 commit_with_raw_tail。
         local has_typo = false
@@ -1389,7 +1391,7 @@ local function func(key, env)
         if focused then set_cursor(ctx, #ctx.input, false) end
         if has_typo and commit_with_raw_tail(env, seg) then return 1 end
         if commit_before_pending(env, seg) then return 1 end
-        if action == "commit" then
+        if action == "commit" or is_one_commit then
             ctx:commit()
             return 1
         end
@@ -1410,7 +1412,7 @@ local function func(key, env)
         return 1
     end
     if is_digit then
-        local idx = action == "select_num" and step or (code == SEMICOLON and 1 or code - 0x30)
+        local idx = action == "select_num" and step or (code == SEMICOLON and 1 or (one_commits and (code - 0x31) or (code - 0x30)))
         local chosen, alt = find_choice(blocks, focus, idx)
         -- ; 没有可选的备选时照常是标点。
         if not alt and code == SEMICOLON and action ~= "select_num" then return 2 end

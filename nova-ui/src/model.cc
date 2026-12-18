@@ -392,6 +392,14 @@ NovaUIContentHandle* nova_ui_assemble(const NovaUIAssembleInput* in) {
   v.letter_cursor = letter_cursor >= 0 ? letter_cursor : 0;
   v.letter_breaks = h->letter_breaks.data();
   v.letter_break_count = static_cast<int>(h->letter_breaks.size());
+  int alt_start = 1;
+  if (in->prop_alt_label_start && in->prop_alt_label_start[0] != 0) {
+    int parsed = 0;
+    if (nova::ParseInt(in->prop_alt_label_start, &parsed) && parsed >= 1 && parsed <= 9) {
+      alt_start = parsed;
+    }
+  }
+  v.alt_label_start = alt_start;
   return h;
 }
 

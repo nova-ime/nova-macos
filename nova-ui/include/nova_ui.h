@@ -134,6 +134,8 @@ typedef struct {
    * 字母、光标位置和点字母的结果都不变。由 nova_ui_assemble 按引擎编码切出音节填写；为空时不留空隙。 */
   const int* letter_breaks;
   int letter_break_count;
+  /* 词块树备选编号起点（0 或 1 均为从 1 起；keymap 插件开启 number_one_commits 时为 2）。 */
+  int alt_label_start;
 } NovaUIContent;
 
 /* ---- nova_tree 解析 ---- */
@@ -155,6 +157,7 @@ int nova_ui_code_position(const NovaUIContent* content, int letter);
 /* ---- 内容组装 ---- */
 
 #define NOVA_UI_HAS_PENDING_PREFIX 1
+#define NOVA_UI_HAS_ALT_LABEL_START 1
 
 /* 决定显示树还是普通列表、字母行显示什么：纯数据输入，不依赖平台。
  * 所有字符串指针可以为 NULL（等同没有这个属性）。 */
@@ -187,6 +190,8 @@ typedef struct {
   const char* prop_qp_caret;
   /* 已暂存的带标点前文，不参与词块和按键下标。 */
   const char* prop_pending_prefix;
+  /* 属性 nova_alt_label_start（"2" 表示备选从 2 起编号），没有传 NULL。 */
+  const char* prop_alt_label_start;
 } NovaUIAssembleInput;
 
 typedef struct NovaUIContentHandle NovaUIContentHandle;
