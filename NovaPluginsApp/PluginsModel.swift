@@ -8,12 +8,14 @@
 
 import AppKit
 import Combine
+import CoreText
 
 struct PluginCenterConfig {
   let sharedSupportURL: URL
   let userRootURL: URL
   let novaVersion: String
   var initialTab: String
+  var initialCategory: String
   var initialImports: [URL]
 
   static func parse(_ args: [String], defaults: UserDefaults) -> PluginCenterConfig {
@@ -21,6 +23,7 @@ struct PluginCenterConfig {
     var userPath: String?
     var version: String?
     var tab = "installed"
+    var category = ""
     var imports = [URL]()
 
     var i = 1
@@ -38,6 +41,9 @@ struct PluginCenterConfig {
         i += 2
       case "--tab" where i + 1 < args.count:
         tab = args[i + 1]
+        i += 2
+      case "--category" where i + 1 < args.count:
+        category = args[i + 1]
         i += 2
       case "--import" where i + 1 < args.count:
         imports.append(URL(fileURLWithPath: args[i + 1]))
@@ -84,6 +90,7 @@ struct PluginCenterConfig {
       userRootURL: resolvedUser,
       novaVersion: resolvedVersion,
       initialTab: tab,
+      initialCategory: category,
       initialImports: imports
     )
   }
@@ -242,9 +249,67 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
     updatableMarketEntries.count
   }
 
+  // 同步已启用的 type: font 插件字体文件到 ~/Library/Fonts，并在停用/卸载时仅移除 Nova 自己安装的字体。
+  private func syncInstalledFonts() {
+    let fm = FileManager.default
+    let userFontsDir = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Fonts", isDirectory: true)
+    let stateDir = config.userRootURL.appendingPathComponent("plugin_data", isDirectory: true)
+    let recordFile = stateDir.appendingPathComponent("nova_installed_fonts.txt")
+
+    var desired = [String: URL]()
+    for plugin in installedPlugins where plugin.type == "font" && isEnabled(plugin) {
+      let names = (try? fm.contentsOfDirectory(atPath: plugin.url.path)) ?? []
+      for name in names.sorted() {
+        let ext = (name as NSString).pathExtension.lowercased()
+        if NovaPluginCheck.fontOnlyExtensions.contains(ext) {
+          desired[name] = plugin.url.appendingPathComponent(name)
+        }
+      }
+    }
+
+    let previousText = (try? String(contentsOf: recordFile, encoding: .utf8)) ?? ""
+    let previous = Set(previousText.split(separator: "\n").map(String.init).filter { !$0.isEmpty })
+    if desired.isEmpty && previous.isEmpty { return }
+
+    try? fm.createDirectory(at: userFontsDir, withIntermediateDirectories: true)
+    try? fm.createDirectory(at: stateDir, withIntermediateDirectories: true)
+
+    var owned = Set<String>()
+    // 卸载/停用的字体：仅移除 previously owned 且不再需要的。
+    for oldName in previous where desired[oldName] == nil {
+      let dst = userFontsDir.appendingPathComponent(oldName)
+      if fm.fileExists(atPath: dst.path) {
+        CTFontManagerUnregisterFontsForURL(dst as CFURL, .user, nil)
+        try? fm.removeItem(at: dst)
+      }
+    }
+    // 启用中的字体：未安装时复制到 ~/Library/Fonts 并注册；不覆盖用户原本手动装过的同名文件。
+    for (name, src) in desired.sorted(by: { $0.key < $1.key }) {
+      let dst = userFontsDir.appendingPathComponent(name)
+      if previous.contains(name) {
+        if !fm.fileExists(atPath: dst.path) {
+          try? fm.copyItem(at: src, to: dst)
+          CTFontManagerRegisterFontsForURL(dst as CFURL, .user, nil)
+        }
+        owned.insert(name)
+      } else if !fm.fileExists(atPath: dst.path) {
+        do {
+          try fm.copyItem(at: src, to: dst)
+          CTFontManagerRegisterFontsForURL(dst as CFURL, .user, nil)
+          owned.insert(name)
+        } catch {
+          // 忽略单个文件写入失败，不阻塞其余插件通知。
+        }
+      }
+    }
+    let content = owned.sorted().joined(separator: "\n") + (owned.isEmpty ? "" : "\n")
+    try? content.write(to: recordFile, atomically: true, encoding: .utf8)
+  }
+
   // MARK: - 通知宿主进程
 
   private func bumpGenerationAndNotify(updatedPluginID: String? = nil) {
+    syncInstalledFonts()
     let nextGen = defaults.integer(forKey: Self.generationKey) + 1
     defaults.set(nextGen, forKey: Self.generationKey)
     defaults.synchronize()

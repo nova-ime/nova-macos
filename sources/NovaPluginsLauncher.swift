@@ -34,6 +34,7 @@ enum NovaPluginsLauncher {
         } else {
           NovaAux.ensureAvailable()
         }
+        NovaFontSupport.invalidate()
         NovaThemes.reload()
         NotificationCenter.default.post(name: NovaPluginStore.didChange, object: nil)
         NotificationCenter.default.post(name: NovaOptions.changed, object: nil)
@@ -44,17 +45,18 @@ enum NovaPluginsLauncher {
   private static let bridge = ObserverBridge()
   private static var observing = false
 
-  /// 打开 Nova 插件中心；已运行时切到前台，必要时通过分布式通知传递标签页与待导入包路径。
-  static func open(tab: String? = nil, importing urls: [URL] = []) {
+  /// 打开 Nova 插件中心；已运行时切到前台，必要时通过分布式通知传递标签页、分类与待导入包路径。
+  static func open(tab: String? = nil, category: String? = nil, importing urls: [URL] = []) {
     guard isInstalled else {
       print("NovaPlugins.app not found at \(appURL.path)")
       return
     }
     if isRunning {
-      if !urls.isEmpty || (tab != nil && !(tab?.isEmpty ?? true)) {
+      if !urls.isEmpty || (tab != nil && !(tab?.isEmpty ?? true)) || (category != nil && !(category?.isEmpty ?? true)) {
         var info = [String: Any]()
         if !urls.isEmpty { info["paths"] = urls.map(\.path) }
         if let tab, !tab.isEmpty { info["tab"] = tab }
+        if let category, !category.isEmpty { info["category"] = category }
         DistributedNotificationCenter.default().postNotificationName(
           pluginsImport, object: nil, userInfo: info, deliverImmediately: true)
       }
@@ -69,6 +71,9 @@ enum NovaPluginsLauncher {
     args += ["--user-dir", SquirrelApp.userDir.path, "--nova-version", version]
     if let tab, !tab.isEmpty {
       args += ["--tab", tab]
+    }
+    if let category, !category.isEmpty {
+      args += ["--category", category]
     }
     for url in urls {
       args += ["--import", url.path]

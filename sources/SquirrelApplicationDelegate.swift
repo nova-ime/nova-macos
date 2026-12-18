@@ -93,6 +93,32 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, UNUser
     }
   }
 
+  static func showMissingGlyphNotice() {
+    let center = UNUserNotificationCenter.current()
+    center.requestAuthorization(options: [.alert, .provisional]) { _, _ in }
+    center.getNotificationSettings { settings in
+      guard (settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional),
+            settings.alertSetting == .enabled else { return }
+      let content = UNMutableNotificationContent()
+      content.title = "Nova 星语：部分生僻字无法显示"
+      content.body = "本机缺少 CJK 扩展区字体。点此打开插件中心安装「遍黑体」等扩展字体，即可正常显示与上屏。"
+      content.interruptionLevel = .active
+      let request = UNNotificationRequest(identifier: NovaFontSupport.missingGlyphNotificationID, content: content, trigger: nil)
+      center.add(request) { error in
+        if let error { print("Missing glyph notification error: \(error.localizedDescription)") }
+      }
+    }
+  }
+
+  func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+    if response.notification.request.identifier == NovaFontSupport.missingGlyphNotificationID {
+      DispatchQueue.main.async {
+        NovaPluginsLauncher.open(tab: "market", category: "font")
+      }
+    }
+    completionHandler()
+  }
+
   func setupRime() {
     createDirIfNotExist(path: SquirrelApp.userDir)
     createDirIfNotExist(path: SquirrelApp.logDir)
@@ -204,6 +230,7 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, UNUser
   // any menuItems without an action will be disabled when displayed in the Text
   // Input Menu.
   func addObservers() {
+    UNUserNotificationCenter.current().delegate = self
     let center = NSWorkspace.shared.notificationCenter
     center.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: nil, using: workspaceWillPowerOff)
 

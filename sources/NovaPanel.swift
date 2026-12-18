@@ -58,9 +58,17 @@ final class NovaView: NSView {
       (box.token == NOVA_COLOR_ALT_FILL && box.rect == hovered?.rect ? layout.style.color(NOVA_COLOR_ALT_HOVER) : box.color).setFill()
       NSBezierPath(roundedRect: box.rect, xRadius: box.radius, yRadius: box.radius).fill()
     }
+    let checkMissing = !NovaFontSupport.hasNotifiedMissingGlyph
+    var foundMissing = false
     for run in layout.runs {
+      if checkMissing && !foundMissing && NovaFontSupport.containsMissingGlyph(run.string.string, font: layout.style.font) {
+        foundMissing = true
+      }
       // 不带 usesLineFragmentOrigin 时，原点就是基线，字体回退不会让行之间错位。
       run.string.draw(with: NSRect(x: run.x, y: run.baseline, width: layout.size.width, height: 0), options: [])
+    }
+    if foundMissing {
+      DispatchQueue.main.async { NovaFontSupport.notifyMissingGlyphIfNeeded() }
     }
     ctx.restoreGState()
   }

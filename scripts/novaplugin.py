@@ -25,7 +25,7 @@ from pathlib import Path
 
 ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-TYPES = ("shuangpin", "aux", "table", "dict", "theme", "keymap", "phrase", "hook", "algebra", "model", "punct")
+TYPES = ("shuangpin", "aux", "table", "dict", "theme", "keymap", "phrase", "hook", "algebra", "model", "punct", "font")
 REQUIRED = ("id", "type", "name", "version", "author", "license", "files")
 NEEDS = {
     "shuangpin": "keys.tsv",
@@ -56,6 +56,7 @@ TYPE_MANIFEST_KEYS = {
     "algebra": {"mode"},
     "model": {"arch", "role", "tokenizer", "context", "tau", "repick_tau", "reranker_weight", "eval", "charmap", "rare"},
     "punct": set(),
+    "font": {"families"},
 }
 ALLOWED_CAPABILITIES = {"clear_composition", "override_empty_tree", "toggle_mode", "transform_text"}
 ALLOWED_HOOK_POINTS = {
@@ -143,6 +144,8 @@ FORBIDDEN = {".lua", ".py", ".pyc", ".sh", ".bash", ".zsh", ".command", ".js", "
              ".so", ".dylib", ".dll", ".exe", ".bat", ".cmd", ".ps1", ".app", ".jar", ".scpt", ".bin"}
 # 只有模型插件可以带这些扩展名。
 MODEL_ONLY_EXTS = {".gguf", ".json"}
+# 只有字体插件可以带这些扩展名。
+FONT_ONLY_EXTS = {".ttf", ".otf", ".ttc"}
 # 可选 README.md 上限：256 KB。
 README_MAX_BYTES = 256 * 1024
 # 打包工具顺手带进来的，导入时忽略。
@@ -1253,6 +1256,27 @@ def check_model(m, data, errors):
             errors.append(f"reranker_weight 应为 0 到 5 之间的数字，现在是 {val}")
 
 
+def check_font(files, errors):
+    font_count = 0
+    for name in sorted(files):
+        data = files[name]
+        ext = Path(name).suffix.lower()
+        if ext in FONT_ONLY_EXTS:
+            font_count += 1
+            if len(data) == 0:
+                errors.append(f"{name} 为空")
+            elif ext == ".ttc":
+                if len(data) < 4 or data[:4] != b"ttcf":
+                    errors.append(f"{name} 不是有效的字体文件")
+            else:
+                if len(data) < 4 or data[:4] not in (b"\x00\x01\x00\x00", b"OTTO", b"true"):
+                    errors.append(f"{name} 不是有效的字体文件")
+        elif name not in ("README.md", "LICENSE", "LICENSE.txt"):
+            errors.append(f"{name}：font 插件只能包含字体文件（.ttf / .otf / .ttc）、README.md 或 LICENSE")
+    if font_count == 0:
+        errors.append("font 插件至少要有一个字体文件（.ttf / .otf / .ttc）")
+
+
 def check_files(files, m, errors):
     """files: {文件名: 字节}（不含 manifest.yaml）。"""
     listed = m.get("files")
@@ -1266,6 +1290,8 @@ def check_files(files, m, errors):
             errors.append(f"{name}：插件只能带数据，不能带脚本或可执行文件")
         elif ext in MODEL_ONLY_EXTS and ptype != "model":
             errors.append(f"{name}：只有模型插件可以带 {ext} 文件")
+        elif ext in FONT_ONLY_EXTS and ptype != "font":
+            errors.append(f"{name}：只有字体插件可以带 {ext} 文件")
         elif name not in listed:
             errors.append(f"{name} 不在 manifest 的 files 里")
         elif not isinstance(listed[name], str) or listed[name].lower() != sha256(data):
@@ -1375,6 +1401,8 @@ def check(files, manifest_text, syllables=None, base=None, folder_name=None):
         check_model(m, files[need], errors)
     elif ptype == "punct":
         check_punct(files[need], errors)
+    elif ptype == "font":
+        check_font(files, errors)
     return m, errors, warnings
 
 

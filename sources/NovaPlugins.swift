@@ -254,7 +254,7 @@ struct NovaBaseChars {
 struct NovaPluginCheck {
   static let idPattern = try! NSRegularExpression(pattern: "^[a-z0-9_-]{1,64}$")
   static let filePattern = try! NSRegularExpression(pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-  static let types = ["shuangpin", "aux", "table", "dict", "theme", "keymap", "phrase", "hook", "algebra", "model", "punct"]
+  static let types = ["shuangpin", "aux", "table", "dict", "theme", "keymap", "phrase", "hook", "algebra", "model", "punct", "font"]
   static let required = ["id", "type", "name", "version", "author", "license", "files"]
   static let needs = [
     "shuangpin": "keys.tsv",
@@ -285,6 +285,7 @@ struct NovaPluginCheck {
     "algebra": ["mode"],
     "model": ["arch", "role", "tokenizer", "context", "tau", "repick_tau", "reranker_weight", "eval", "charmap", "rare"],
     "punct": [],
+    "font": ["families"],
   ]
   static let allowedCapabilities: Set<String> = ["clear_composition", "override_empty_tree", "toggle_mode", "transform_text"]
   static let allowedHookPoints: Set<String> = [
@@ -367,6 +368,7 @@ struct NovaPluginCheck {
                                        "so", "dylib", "dll", "exe", "bat", "cmd", "ps1", "app", "jar", "scpt", "bin"]
   /// 只有模型插件可以带这些扩展名。
   static let modelOnlyExtensions: Set<String> = ["gguf", "json"]
+  static let fontOnlyExtensions: Set<String> = ["ttf", "otf", "ttc"]
   /// 可选 README.md 上限：256 KB。
   static let readmeMaxBytes = 256 * 1024
   /// 默认版本号（与 novaplugin.py 的 NOVA_VERSION、NovaPlugins.h 的 kNovaVersion 保持一致）。
@@ -470,7 +472,7 @@ struct NovaPluginCheck {
     if let folderName, !id.isEmpty, folderName != id { errors.append("文件夹名 \(folderName) 和 id \(id) 不一致") }
     let type = m["type"] ?? ""
     if !Self.types.contains(type) {
-      errors.append("type 只能是 shuangpin | aux | table | dict | theme | keymap | phrase | hook | algebra | model | punct")
+      errors.append("type 只能是 shuangpin | aux | table | dict | theme | keymap | phrase | hook | algebra | model | punct | font")
     } else {
       let allowedKeys = Self.commonManifestKeys.union(Self.typeManifestKeys[type] ?? [])
       for k in m.keys where !allowedKeys.contains(k) && (m.scalars[k] != nil || m.lists[k] != nil || m.maps[k] != nil) {
@@ -565,6 +567,8 @@ struct NovaPluginCheck {
       } else {
         errors.append("\(type) 插件要有 \(need)")
       }
+    } else if type == "font" {
+      checkFont(files)
     }
   }
 
@@ -581,6 +585,8 @@ struct NovaPluginCheck {
         errors.append("\(name)：插件只能带数据，不能带脚本或可执行文件")
       } else if Self.modelOnlyExtensions.contains(ext) && type != "model" {
         errors.append("\(name)：只有模型插件可以带 .\(ext) 文件")
+      } else if Self.fontOnlyExtensions.contains(ext) && type != "font" {
+        errors.append("\(name)：只有字体插件可以带 .\(ext) 文件")
       } else if let hash = listed[name] {
         if hash.lowercased() != Self.sha256(data) { errors.append("\(name) 的 SHA-256 和 manifest 不符") }
       } else {
@@ -1148,6 +1154,35 @@ struct NovaPluginCheck {
     }
   }
 
+  private mutating func checkFont(_ files: [String: Data]) {
+    var fontCount = 0
+    for name in files.keys.sorted() {
+      let data = files[name]!
+      let ext = (name as NSString).pathExtension.lowercased()
+      if Self.fontOnlyExtensions.contains(ext) {
+        fontCount += 1
+        if data.isEmpty {
+          errors.append("\(name) 为空")
+        } else if data.count < 4 {
+          errors.append("\(name) 不是有效的字体文件")
+        } else {
+          let h = [UInt8](data.prefix(4))
+          let ok: Bool = if ext == "ttc" {
+            h == [0x74, 0x74, 0x63, 0x66] // ttcf
+          } else {
+            h == [0x00, 0x01, 0x00, 0x00] || h == [0x4F, 0x54, 0x54, 0x4F] || h == [0x74, 0x72, 0x75, 0x65] // \0\1\0\0, OTTO, true
+          }
+          if !ok { errors.append("\(name) 不是有效的字体文件") }
+        }
+      } else if name != "README.md" && name != "LICENSE" && name != "LICENSE.txt" {
+        errors.append("\(name)：font 插件只能包含字体文件（.ttf / .otf / .ttc）、README.md 或 LICENSE")
+      }
+    }
+    if fontCount == 0 {
+      errors.append("font 插件至少要有一个字体文件（.ttf / .otf / .ttc）")
+    }
+  }
+
   private mutating func checkPunct(_ data: Data) {
     let before = errors.count
     let lines = Self.lines(data, "symbols.yaml", &errors)
@@ -1705,6 +1740,7 @@ struct NovaPlugin: Identifiable, Hashable {
     case "algebra": return "拼写规则"
     case "model": return "语言模型"
     case "punct": return "符号标点"
+    case "font": return "扩展字体"
     default: return type
     }
   }

@@ -10,6 +10,7 @@
 //
 
 import AppKit
+import CoreText
 
 // 一套主题。包着 nova-ui 的 NovaUITheme，改了之后要重新取颜色。
 final class NovaTheme {
@@ -190,14 +191,101 @@ enum NovaThemes {
     reload()
   }
 
+  // 扩展区默认回退链：优先黑体（Plangothic），其次花园明朝；未安装的会自动跳过。
+  private static let cjkExtensionFallbacks = [
+    "PlangothicP1-Regular",
+    "PlangothicP2-Regular",
+    "HanaMinB",
+    "HanaMinA",
+  ]
+
   // 主题里的字体：可写多个，逗号分隔，前面的优先。找不到的跳过，都找不到就用 fallback。
   static func font(faces: String, size: CGFloat, fallback: NSFont) -> NSFont {
     let fonts = faces.split(separator: ",").compactMap { face -> NSFont? in
       let name = face.trimmingCharacters(in: .whitespaces)
       return NSFontManager.shared.font(withFamily: name, traits: [], weight: 5, size: size) ?? NSFont(name: name, size: size)
     }
-    guard let first = fonts.first else { return fallback }
-    let descriptor = first.fontDescriptor.addingAttributes([.cascadeList: fonts.dropFirst().map(\.fontDescriptor)])
-    return NSFont(descriptor: descriptor, size: size) ?? first
+    let extFallbacks = cjkExtensionFallbacks.compactMap { NSFont(name: $0, size: size)?.fontDescriptor }
+    if let first = fonts.first {
+      let cascade = fonts.dropFirst().map(\.fontDescriptor) + extFallbacks
+      guard !cascade.isEmpty else { return first }
+      let descriptor = first.fontDescriptor.addingAttributes([.cascadeList: cascade])
+      return NSFont(descriptor: descriptor, size: size) ?? first
+    }
+    guard !extFallbacks.isEmpty else { return fallback }
+    let descriptor = fallback.fontDescriptor.addingAttributes([.cascadeList: extFallbacks])
+    return NSFont(descriptor: descriptor, size: size) ?? fallback
+  }
+}
+
+/// 本机 CJK 扩展区字形探测与首次缺字系统通知。
+/// 探测结果通过会话属性 nova_missing_blocks 下发给 Lua（空串代表全覆盖），供无字形生僻字降权沉底。
+enum NovaFontSupport {
+  static let missingGlyphNotificationID = "im.nova.missing-glyph"
+  private static let notifiedKey = "NovaMissingGlyphNotified"
+
+  private static let probes: [(block: String, sample: String)] = [
+    ("A", "\u{3400}"),
+    ("B", "\u{20974}"),
+    ("C", "\u{2A7F2}"),
+    ("D", "\u{2B740}"),
+    ("E", "\u{2B820}"),
+    ("F", "\u{2CEB0}"),
+    ("I", "\u{2EBF0}"),
+    ("G", "\u{30000}"),
+    ("H", "\u{31350}"),
+  ]
+
+  private static var cachedMissingBlocks: String?
+  private static var scalarMissingCache = [UInt32: Bool]()
+
+  static var hasNotifiedMissingGlyph: Bool {
+    UserDefaults.standard.bool(forKey: notifiedKey)
+  }
+
+  static func invalidate() {
+    cachedMissingBlocks = nil
+    scalarMissingCache.removeAll()
+  }
+
+  static func missingBlocksProperty() -> String {
+    if let cached = cachedMissingBlocks { return cached }
+    let base = NovaThemes.font(faces: "", size: 15, fallback: .systemFont(ofSize: 15))
+    var missing = [String]()
+    for probe in probes where isLastResort(probe.sample, font: base) {
+      missing.append(probe.block)
+    }
+    let result = missing.joined(separator: ",")
+    cachedMissingBlocks = result
+    return result
+  }
+
+  static func containsMissingGlyph(_ text: String, font: NSFont) -> Bool {
+    for scalar in text.unicodeScalars {
+      let v = scalar.value
+      // 快速路径：ASCII 与常用 BMP 基本汉字（0x4E00..0x9FFF）系统字体必然覆盖。
+      if v < 0x3400 || (v >= 0x4E00 && v <= 0x9FFF) { continue }
+      if let cached = scalarMissingCache[v] {
+        if cached { return true }
+        continue
+      }
+      let missing = isLastResort(String(scalar), font: font)
+      if scalarMissingCache.count < 1024 { scalarMissingCache[v] = missing }
+      if missing { return true }
+    }
+    return false
+  }
+
+  static func notifyMissingGlyphIfNeeded() {
+    guard !hasNotifiedMissingGlyph else { return }
+    UserDefaults.standard.set(true, forKey: notifiedKey)
+    SquirrelApplicationDelegate.showMissingGlyphNotice()
+  }
+
+  private static func isLastResort(_ s: String, font: NSFont) -> Bool {
+    let cf = s as CFString
+    let matched = CTFontCreateForString(font as CTFont, cf, CFRange(location: 0, length: CFStringGetLength(cf)))
+    let name = CTFontCopyPostScriptName(matched) as String
+    return name.contains("LastResort")
   }
 }

@@ -143,7 +143,7 @@ def check_all(
     expected_required = schema.get("required_manifest_keys", DEFAULT_REQUIRED_MANIFEST_KEYS)
     expect_eq("schema.required_manifest_keys", expected_required, DEFAULT_REQUIRED_MANIFEST_KEYS)
     expected_types = set(schema["types"].keys())
-    expected_needs = {k: v["required_file"] for k, v in schema["types"].items()}
+    expected_needs = {k: v["required_file"] for k, v in schema["types"].items() if v.get("required_file")}
     expected_common = set(schema["common_manifest_keys"])
     expected_type_keys = {k: set(v["extra_manifest_keys"]) for k, v in schema["types"].items()}
     expected_caps = set(schema["allowed_capabilities"])

@@ -336,6 +336,7 @@ enum NovaOptions {
             ("nova_keymap_dirs", keymapDirs),
             ("nova_algebra_dirs", algebraDirs),
             ("nova_fuzzy", fuzzyProperty),
+            ("nova_missing_blocks", NovaFontSupport.missingBlocksProperty()),
             ("nova_punct_dirs", punctDirs),
             ("nova_lm_model", lmModel),
             ("nova_lm_tau", lmTau),

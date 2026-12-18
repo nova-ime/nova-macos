@@ -99,14 +99,21 @@ final class PluginsAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
 
   @objc private func handleImportNotification(_ note: Notification) {
     let tabRaw = note.userInfo?["tab"] as? String ?? ""
+    let categoryRaw = note.userInfo?["category"] as? String ?? ""
     let paths = note.userInfo?["paths"] as? [String] ?? []
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
       self.showMainWindow()
       if tabRaw == "market" {
         self.store.activeTab = .market
+        if self.store.marketPlugins.isEmpty && !self.store.marketLoading {
+          self.store.refreshMarket()
+        }
       } else if tabRaw == "installed" || !paths.isEmpty {
         self.store.activeTab = .installed
+      }
+      if !categoryRaw.isEmpty {
+        self.controller?.selectCategory(categoryRaw)
       }
       if !paths.isEmpty {
         self.store.enqueueImports(paths.map { URL(fileURLWithPath: $0) })

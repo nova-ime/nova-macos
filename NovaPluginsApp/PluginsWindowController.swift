@@ -30,7 +30,9 @@ final class PluginsCenterViewController: NSViewController,
     ("拼写规则", "algebra"),
     ("按键映射", "keymap"),
     ("语言模型", "model"),
-    ("外观主题", "theme")
+    ("外观主题", "theme"),
+    ("符号标点", "punct"),
+    ("扩展字体", "font")
   ]
 
   private static let groupOrder: [(title: String, type: String)] = Array(categories.dropFirst())
@@ -91,7 +93,15 @@ final class PluginsCenterViewController: NSViewController,
 
   init(store: PluginCenterStore) {
     self.store = store
+    self.selectedCategoryType = store.config.initialCategory
     super.init(nibName: nil, bundle: nil)
+  }
+
+  func selectCategory(_ type: String) {
+    selectedCategoryType = type
+    if let idx = Self.categories.firstIndex(where: { $0.type == type }) {
+      categoryPopup.selectItem(at: idx)
+    }
   }
 
   @available(*, unavailable)
@@ -182,6 +192,9 @@ final class PluginsCenterViewController: NSViewController,
     for item in Self.categories {
       categoryPopup.addItem(withTitle: item.title)
       categoryPopup.lastItem?.representedObject = item.type
+    }
+    if let idx = Self.categories.firstIndex(where: { $0.type == selectedCategoryType }) {
+      categoryPopup.selectItem(at: idx)
     }
     categoryPopup.controlSize = .regular
     categoryPopup.setContentHuggingPriority(.required, for: .horizontal)

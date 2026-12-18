@@ -266,8 +266,48 @@ end
 -- （script_translator.cc 里 end_of_input = context->input().length()，quality 加上 quality_len / 它）。
 -- 同一段查询，输入框多打一个字母，分数的基数就变了。所以缓存的键要带上输入框长度，
 -- 不然整句解码会把不同时刻查到的分数加在一起，结果取决于之前缓存了什么。
+-- 本机缺少字形的 CJK 扩展区（由前端探针写进会话属性 nova_missing_blocks，例如 "B,C,D,E,F,G,H,I"）。
+-- 未设置或为空时不做任何处理，保证无头测试与全字库机器零开销、逐字节一致。
+local function missing_blocks_set(env)
+    local ctx = env.engine and env.engine.context
+    local prop = ctx and ctx:get_property("nova_missing_blocks") or ""
+    if prop == env.missing_blocks_prop then return env.missing_blocks_set end
+    env.missing_blocks_prop = prop
+    if prop == "" then
+        env.missing_blocks_set = nil
+        return nil
+    end
+    local set = {}
+    for code in prop:gmatch("[^,]+") do set[code] = true end
+    env.missing_blocks_set = next(set) and set or nil
+    return env.missing_blocks_set
+end
+
+local function has_missing_glyph(missing, text)
+    if not missing or not text or text == "" then return false end
+    for _, cp in utf8.codes(text) do
+        local blk = nil
+        if cp >= 0x20000 then
+            if cp <= 0x2A6DF then blk = "B"
+            elseif cp <= 0x2B73F then blk = "C"
+            elseif cp <= 0x2B81F then blk = "D"
+            elseif cp <= 0x2CEAF then blk = "E"
+            elseif cp <= 0x2EBEF then blk = "F"
+            elseif cp <= 0x2EE5F then blk = "I"
+            elseif cp >= 0x30000 and cp <= 0x3134F then blk = "G"
+            elseif cp >= 0x31350 and cp <= 0x323AF then blk = "H"
+            end
+        elseif cp >= 0x3400 and cp <= 0x4DBF then
+            blk = "A"
+        end
+        if blk and missing[blk] then return true end
+    end
+    return false
+end
+
 local function cache_key(env, key)
-    return #env.engine.context.input .. ":" .. key .. "|" .. alt_signature(env, key)
+    local miss = missing_blocks_set(env) and ("|" .. (env.missing_blocks_prop or "")) or ""
+    return #env.engine.context.input .. ":" .. key .. "|" .. alt_signature(env, key) .. miss
 end
 
 -- 翻译器查一段码的结果，按输入框长度现算 quality。
@@ -396,6 +436,7 @@ local function words_from(env, tokens, first)
     local length = #env.engine.context.input
     local by_end, seen, exact = {}, {}, {}
     local raw = raw_words(env, key)
+    local missing = missing_blocks_set(env)
     -- 保持翻译器给的顺序：它不是严格按 quality 排的（用户词优先、同权重按词典顺序），
     -- 重排会换掉前 WORDS_PER_SPAN 个里的词。
     for _, word in ipairs(raw.list) do
@@ -405,7 +446,9 @@ local function words_from(env, tokens, first)
             local out = by_end[count]
             if not out then out = {}; by_end[count] = out; seen[count] = {}; exact[count] = {} end
             if quality > 0 and #out < WORDS_PER_SPAN and not seen[count][word[1]] then
-                local item = { word[1], math.log(quality) }
+                local score = math.log(quality)
+                if missing and has_missing_glyph(missing, word[1]) then score = score - 1000 end
+                local item = { word[1], score }
                 seen[count][word[1]] = item
                 exact[count][word[1]] = true
                 out[#out + 1] = item
@@ -1390,6 +1433,21 @@ local function span_words(env, key, want, limit)
         for _, item in ipairs(place_learned(items, order, orig)) do
             if #words >= limit then break end
             words[#words + 1] = item[1]
+        end
+    end
+    local missing = missing_blocks_set(env)
+    if missing and #words > 1 then
+        local ok, demoted = {}, {}
+        for _, text in ipairs(words) do
+            if has_missing_glyph(missing, text) then
+                demoted[#demoted + 1] = text
+            else
+                ok[#ok + 1] = text
+            end
+        end
+        if #demoted > 0 and #ok > 0 then
+            for _, text in ipairs(demoted) do ok[#ok + 1] = text end
+            words = ok
         end
     end
     return words
@@ -2401,6 +2459,7 @@ local function func(input, env)
             end
             context:set_property("nova_tree", tree)
             context:set_property("nova_tree_input", tree_input_key(context, seg))
+            context:set_property("nova_alt_label_start", hotkeys.number_one_commits(context) and "2" or "")
         end
         yield(shown)
         -- 固定之后只剩这一条整句，别的候选和固定段无关。

@@ -160,6 +160,11 @@
       "required_file": "symbols.yaml",
       "extra_manifest_keys": [],
       "context_property": "nova_punct_dirs"
+    },
+    "font": {
+      "required_file": null,
+      "extra_manifest_keys": ["families"],
+      "context_property": null
     }
   }
 }
