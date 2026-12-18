@@ -979,6 +979,34 @@ local function delete_word(env, seg, blocks, focus)
     ctx:refresh_non_confirmed_composition()
 end
 
+-- 普通候选列表（PageDown 打开列表、树关闭、或高亮第 2 位起）按 Shift+Delete：
+-- Rime 用户词库已关闭，第 2 位起的自造词/学词（nova_learned / nova_pair）归 Lua 管理，直接在这里删并刷新。
+-- 若不是 Nova 个人记忆里的词（cleared == 0），返回 false 交回 Rime 处理。
+local function delete_list_candidate(env, seg)
+    local ctx = env.engine.context
+    local idx = seg.selected_index or 0
+    if not seg.menu or seg.menu:prepare(idx + 1) <= idx then return false end
+    local cand = seg.menu:get_candidate_at(idx)
+    if not cand or not cand.text or cand.text == "" then return false end
+    local input = ctx.input:sub(seg._start + 1, seg._end)
+    local from = math.max(0, (cand._start or seg._start) - seg._start)
+    local to = math.min(#input, (cand._end or seg._end) - seg._start)
+    local code = policy.code_of(input, from, to)
+    if code == "" then return false end
+    local is_nova_mem = cand.type == "nova_learned" or cand.type == "nova_pair"
+    if not is_nova_mem and not learn.state.learned(code, cand.text) then return false end
+    local actions = {
+        { op = "unlearn", code = code, text = cand.text },
+        { op = "unpair", code = code, text = cand.text },
+        { op = "drop_bounds_of", code = code, text = cand.text },
+    }
+    local result = learn.run(env, actions)
+    if result.cleared == 0 then return false end
+    ctx:set_property("nova_flush", "1")
+    ctx:refresh_non_confirmed_composition()
+    return true
+end
+
 -- 焦点块当前总页数：从 nova_tree 焦点行 flags 里的 p<cur>/<total> 读；有焦点行但无 p 标记时表示只有 1 页。
 local function focused_total_pages(ctx)
     local tree = ctx:get_property("nova_tree") or ""
@@ -1186,11 +1214,21 @@ local function func(key, env)
         edit_action(env, action, step)
         return 1
     end
-    -- 删词。显示普通列表时（没有树，或用户在翻页）交给 Rime 自己删高亮的候选。
+    -- 删词。显示普通列表（没有树、在翻页或高亮第 2 位起）时先删 Nova 自造词/学词（nova_learned / nova_pair），
+    -- 删不到再交给 Rime 处理。
     if action == "delete_word" or (code == DELETE and (key:ctrl() or key:shift())) then
         local tree = ctx:get_property("nova_tree") or ""
         local seg = ctx.composition:back()
-        if tree == "" or not seg or seg.selected_index > 0 or not seg.menu or seg.menu:prepare(1) == 0 or list_open(ctx) then return 2 end
+        if not seg or not seg.menu or seg.menu:prepare(1) == 0 then return 2 end
+        if tree == "" or seg.selected_index > 0 or list_open(ctx) then
+            local ok, handled = pcall(delete_list_candidate, env, seg)
+            if not ok then
+                log.error("nova_tree_keys: " .. tostring(handled))
+                return 1
+            end
+            if handled then return 1 end
+            if tree == "" or seg.selected_index > 0 then return 2 end
+        end
         local blocks, focus = parse_tree(tree)
         -- 删词出错（存储写入抛错）时打日志，不往按键处理外抛。
         local ok, err = pcall(delete_word, env, seg, blocks, focus)

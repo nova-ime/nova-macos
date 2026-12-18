@@ -222,7 +222,7 @@ end
 -- 上屏时退回了原字的块照学（规则 5，阶段 4a 收尾：以前这次不学，拼成一个词的一串里有这样的块时整串不学）。
 -- 同一次上屏里同一个词只记一次。
 -- 和 learn_bounds 一样，上屏的文字和树对不上时什么都不记。
-local function learn_words(event, skip_key)
+local function learn_words(event, skip_key, state)
     local list = {}
     if not event.input or not matches(event) then return list end
     local blocks, items, by_key, i = event.blocks, {}, {}, 1
@@ -300,6 +300,26 @@ local function learn_words(event, skip_key)
             i = i + 1
         end
     end
+    -- 规则 3c（词库词跨块自救）：改了句子里至少一块后，包含该选块的连续跨块（2–6 音节，无 typo/kept）
+    -- 恰好命中当前启用的词库插件时（如「无好|意思」改首字为「唔」得「唔好意思」、「买|一|啲|水」含「一啲」），自动学这个词库词。
+    if state and state.dict_word then
+        for a = 1, #blocks do
+            local has_picked, syls = false, 0
+            for b = a, #blocks do
+                local blk = blocks[b]
+                if blk.typo or blk.kept or #blk.code == 0 then break end
+                syls = syls + (#blk.code // 2)
+                if syls > LEARN_MAX then break end
+                if picked_block(blk) then has_picked = true end
+                if has_picked and syls >= 2 then
+                    local run = joined(event, a, b)
+                    if run and state.dict_word(run.code, run.text) then
+                        add(run.code, run.text)
+                    end
+                end
+            end
+        end
+    end
     for _, item in ipairs(items) do list[#list + 1] = learn(item.code, item.text) end
     return list
 end
@@ -328,7 +348,7 @@ local function commit(event, state, skip_key)
         end
     end
     append(list, guarded(learn_bounds(event)))
-    return append(list, guarded(learn_words(event, skip_key)))
+    return append(list, guarded(learn_words(event, skip_key, state)))
 end
 
 -- 备选盖住整段输入时（like 选「立刻」换掉「李克」），树上没有选过的块，learn_words 记不到：这个词
@@ -352,6 +372,30 @@ local function alternative(event, state)
     if count >= 2 and count <= LEARN_MAX and utf8.len(text) == count then
         append(list, guarded({ learn(code, text) }))
         skip_key = code .. "\t" .. text
+    elseif count > LEARN_MAX and utf8.len(text) == count and state and state.dict_word then
+        -- 7+ 音节整句备选上屏：提取其中与原句不同、且命中当前启用词库插件的 2–6 音节子词学习。
+        local chars = {}
+        for _, cp in utf8.codes(text) do chars[#chars + 1] = utf8.char(cp) end
+        local rchars
+        if replaced and utf8.len(replaced) == count then
+            rchars = {}
+            for _, cp in utf8.codes(replaced) do rchars[#rchars + 1] = utf8.char(cp) end
+        end
+        local sub_seen, sub_actions = {}, {}
+        for a = 1, count - 1 do
+            for len = 2, math.min(LEARN_MAX, count - a + 1) do
+                local b = a + len - 1
+                local sub_text = table.concat(chars, "", a, b)
+                local sub_code = code:sub((a - 1) * 2 + 1, b * 2)
+                local changed = not rchars or table.concat(rchars, "", a, b) ~= sub_text
+                local k = sub_code .. "\t" .. sub_text
+                if changed and not sub_seen[k] and state.dict_word(sub_code, sub_text) then
+                    sub_seen[k] = true
+                    sub_actions[#sub_actions + 1] = learn(sub_code, sub_text)
+                end
+            end
+        end
+        if #sub_actions > 0 then append(list, guarded(sub_actions)) end
     end
     list[#list + 1] = { op = "select", text = text, missing = commit(event, state, skip_key) }
     return list

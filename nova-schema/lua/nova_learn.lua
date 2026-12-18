@@ -22,6 +22,7 @@
 -- 前端设了 nova_learn_off=1（密码管理器这类 App）时不记新东西：learn、put_bound 跳过，
 -- 退回、删词这些「忘掉」的动作照做。
 local bounds = require("nova_bounds")
+local dicts = require("nova_dicts")
 local learned = require("nova_learned")
 local learned_apps = require("nova_learned_apps")
 local pairs_store = require("nova_pairs")
@@ -36,6 +37,9 @@ M.state = {
     learned = function(code, text)
         learned.refresh()
         return learned.active(code, text)
+    end,
+    dict_word = function(code, text)
+        return dicts.has_entry(code, text)
     end,
 }
 

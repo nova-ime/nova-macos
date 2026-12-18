@@ -603,7 +603,7 @@ top kept_top 星雨
 path_missing no_userdb nova.userdb
 EOF
 
-# F. 关掉用户词库以后：自定义短语、词库插件照常（小词库默认 boost，大词库默认 fallback 不污染日常首选）；空格上屏 5 次候选不变、什么都不学；不生成 nova.userdb。
+# F. 关掉用户词库以后：自定义短语、词库插件照常（全部词库默认 fallback 零抢词，手动开启 boost 后优先出词）；空格上屏 5 次候选不变、什么都不学；不生成 nova.userdb。
 mkdir -p "$TMP/user-f/nova_lm" "$TMP/user-f/plugin_settings" "$TMP/dictplug" "$TMP/bigdict"
 touch "$TMP/user-f/nova_lm/debug.on"
 printf '%s' "$PATCH" > "$TMP/user-f/nova.custom.yaml"
@@ -623,7 +623,8 @@ keys {esc}
 reset
 set nova_dicts $TMP/dictplug/
 keys qxciqi
-top dict_word 切词器
+top dict_default_fallback 切瓷器
+has dict_default_visible 切词器
 keys {esc}
 reset
 set nova_dicts $TMP/bigdict/
@@ -634,6 +635,7 @@ keys {esc}
 reset
 keys qxciqi
 top bigdict_fallback_no_hijack 切瓷器
+has bigdict_fallback_visible 切词器
 keys {esc}
 reset
 set nova_dicts
@@ -684,6 +686,15 @@ same xyyu_same_5 x
 keys {space}
 file_empty nothing_learned nova_learned.txt
 path_missing no_userdb nova.userdb
+EOF
+printf 'boost\ttrue\n' > "$TMP/user-f/plugin_settings/dictplug.tsv"
+run_case F-boost "$TMP/user-f" << EOF
+reset
+set nova_dicts $TMP/dictplug/
+set nova_plugins_gen 3
+keys qxciqi
+top dict_boost_word 切词器
+keys {esc}
 EOF
 
 # 预先建好一个用户目录（补丁、GPT-2 的调试日志），用例自己往里放文件。

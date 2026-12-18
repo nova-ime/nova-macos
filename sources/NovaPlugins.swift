@@ -1853,22 +1853,18 @@ enum NovaPlugins {
       plugin.readme = readmeText
     }
     plugin.settings = NovaPluginSetting.parseAll(from: m)
-    if plugin.type == "dict" && m["lang"] != "en" && !plugin.settings.contains(where: { $0.key == "priority" }) {
+    if plugin.type == "dict" && m["lang"] != "en" && !plugin.settings.contains(where: { $0.key == "boost" }) {
       plugin.settings.append(NovaPluginSetting(
-        key: "priority",
-        type: "select",
-        label: "出词方式",
-        defaultValue: "auto",
+        key: "boost",
+        type: "bool",
+        label: "优先出词",
+        defaultValue: "false",
         minValue: 0,
         maxValue: 1,
         step: 0,
         unit: "",
-        hint: "大词库（如萌娘百科）选「备选与补空」避免干扰日常首选，选过一次即由个人记忆提权。",
-        options: [
-          NovaPluginSettingOption(value: "auto", title: "自动（≤1000 词优先，大词库备选）"),
-          NovaPluginSettingOption(value: "fallback", title: "仅作备选与补空（防污染）"),
-          NovaPluginSettingOption(value: "boost", title: "优先出词（小词库 / 术语）"),
-        ]))
+        hint: "默认仅作备选（不抢日常首选），手选一次即由当前 App 记忆提权；仅建议个人小词库或术语表开启。",
+        options: []))
     }
     if plugin.type == "model" {
       plugin.modelArch = m["arch"] ?? "gpt2"

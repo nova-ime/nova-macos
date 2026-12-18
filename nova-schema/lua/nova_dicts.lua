@@ -2,19 +2,18 @@
 --
 -- 会话属性 nova_dicts 列出当前启用的词库插件目录（每行一个，以 / 结尾）。
 -- 每个插件含 words.tsv：每行 `词<Tab>空格分隔全拼[<Tab>权重]`（ü 写成 v）。
--- 加载时按 nova_quanpin.txt 把全拼转成 Nova 内部自然码，供 nova_sentences.lua 合并进候选与整句解码；
+-- 加载时按 nova_quanpin.txt 把全拼转成 Nova 内部自然码，供 nova_sentences.lua 与 nova_pairs_filter.lua 使用；
 -- 任何打法（全拼、自然码、小鹤、微软、搜狗及其他双拼插件）共用同一份词库插件，开关即时生效，无需重新编译主词库。
 --
--- 出词方式（plugin_settings/<id>.tsv 的 priority 键，缺省 auto）：
---   - fallback：仅作备选与补空，不抢主词库首选、不打断语法整句，由语言模型上下文与选词记忆按需提权（防大词库污染）。
---   - boost：优先出词，直接参与首句解码（适合个人小词库、专名/术语表）。
---   - auto（默认）：有效词条 <= SMALL_DICT_LIMIT 走 boost，超过则走 fallback。
+-- 出词方式（plugin_settings/<id>.tsv 的 boost 键，缺省 false；兼容旧版 priority=boost）：
+--   - 默认（false / fallback）：仅作备选（0 抢词），不进入整句 beam / LM 重排 / 分词粘连；
+--     在聚焦/单块备选与翻页列表可见，手选一次即写入当前 App 个人记忆按需提权。
+--   - 优先出词（true / boost）：手动开启，参与首句解码（适合个人小词库、专名/术语表，仍受主词库高频词保护）。
 
 local M = {}
 
 local MAX_PER_CODE = 20
 local MAX_WORD_SYLLABLES = 6  -- 与 nova_sentences.lua 一致；更长的词条在解码时查不到，加载时跳过省内存
-local SMALL_DICT_LIMIT = 1000
 local DEFAULT_WEIGHT = 100
 local py2zrm = nil
 local loaded_stamp = nil
@@ -74,53 +73,32 @@ local function is_en_dict(dir)
     return false
 end
 
-local function read_priority_setting(dir, uroot)
-    if not uroot then return "auto" end
+-- 读取是否手动开启「优先出词」：优先认 boost=true/1/false/0，兼容旧版 priority=boost。
+local function read_boost_setting(dir, uroot)
+    if not uroot then return false end
     local id = dir:match("([^/\\]+)[/\\]?$")
-    if not id or id == "" then return "auto" end
+    if not id or id == "" then return false end
     local f = io.open(uroot .. "plugin_settings/" .. id .. ".tsv", "rb")
-    if not f then return "auto" end
+    if not f then return false end
     local text = f:read("a") or ""
     f:close()
+    local explicit, legacy = nil, false
     for line in text:gsub("\r", ""):gmatch("[^\n]+") do
         local k, v = line:match("^([^\t]+)\t(.*)$")
-        if k == "priority" then
-            if v == "boost" or v == "fallback" or v == "auto" then return v end
+        if k == "boost" then
+            explicit = (v == "true" or v == "1")
+        elseif k == "priority" and v == "boost" then
+            legacy = true
         end
     end
-    return "auto"
-end
-
--- auto 模式下只需快扫判断有效行数是否超过 SMALL_DICT_LIMIT，数到上限+1 立刻停止，避免建大临时表。
-local function is_small_dict(path)
-    local f = io.open(path, "r")
-    if not f then return false end
-    local count = 0
-    for line in f:lines() do
-        if line ~= "" and line:sub(1, 1) ~= "#" and line:find("\t", 1, true) then
-            count = count + 1
-            if count > SMALL_DICT_LIMIT then
-                f:close()
-                return false
-            end
-        end
-    end
-    f:close()
-    return count > 0
+    if explicit ~= nil then return explicit end
+    return legacy
 end
 
 local function load_dir(dir, uroot, merged)
     if is_en_dict(dir) then return end
     local path = dir .. "words.tsv"
-    local mode = read_priority_setting(dir, uroot)
-    local is_boost
-    if mode == "boost" then
-        is_boost = true
-    elseif mode == "fallback" then
-        is_boost = false
-    else
-        is_boost = is_small_dict(path)
-    end
+    local is_boost = read_boost_setting(dir, uroot)
     local f = io.open(path, "r")
     if not f then return end
     local map = load_pinyin_map()
@@ -258,6 +236,21 @@ function M.lookup(code)
     return v
 end
 
+function M.lookup_boost(code)
+    return has_boost and boost_by_code[code] or nil
+end
+
+function M.has_entry(code, word)
+    if not has_words or not code or not word then return false end
+    local v = by_code[code]
+    if not v then return false end
+    if type(v) == "string" then return v == word end
+    for _, item in ipairs(v) do
+        if item[1] == word then return true end
+    end
+    return false
+end
+
 function M.has_word(word)
     return has_words and word_set[word] == true or false
 end
@@ -293,7 +286,7 @@ function M.matches_boost_tokens(tokens, max_len, from, to)
     return matches_in(boost_by_code, tokens, max_len, from, to)
 end
 
--- tokens[from..to] 中是否有任意连续音节段命中 fallback（备选/补空）词库插件。
+-- tokens[from..to] 中是否有任意连续音节段命中 fallback（仅备选）词库插件。
 function M.matches_fallback_tokens(tokens, max_len, from, to)
     if not has_fallback then return false end
     local lim = max_len or MAX_WORD_SYLLABLES
@@ -311,7 +304,6 @@ function M.matches_fallback_tokens(tokens, max_len, from, to)
     return false
 end
 
-M.SMALL_DICT_LIMIT = SMALL_DICT_LIMIT
 M.MAX_WORD_SYLLABLES = MAX_WORD_SYLLABLES
 
 return M

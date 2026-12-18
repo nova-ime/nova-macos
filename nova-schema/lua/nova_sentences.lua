@@ -62,6 +62,7 @@ local function plain_code(tokens, first, last)
 end
 
 local learned_order  -- 定义在 lexicon_split 后面
+local lexicon_score  -- 定义在 lexicon_split 后面
 
 -- 把学到的词按 learned_order 排好的顺序（order）放进一段的词 out（{ {文字, 分数}, ... }，翻译器的顺序）：
 -- order 里排在原首选（orig）前面的放到最前面，分数比这一段最高的还高一点；原首选留在原来的位置，
@@ -519,29 +520,40 @@ local function words_from(env, tokens, first)
         end
     end
     -- 词库插件（type: dict）：
-    --   - boost（小词库或用户手动开启优先）：提权排前，直接参与首句解码。
-    --   - fallback（大词库默认）：仅作备选与补空，不抢主词库首位，不污染单字；
-    --     由 dict_sentences 送入语言模型按上下文捞回，选过一次即进 nova_learned 常驻提权。
-    if dicts.has_any() then
+    --   - 默认（fallback）：仅作备选（零抢词），不进主解码 by_end，在 alternatives / span_words / nova_pairs_filter 可见。
+    --   - boost（用户手动开启「优先出词」）：参与首句解码，但受主词库高频词保护（单字已有主词库或多字首位词频 >= 1000 时退居第 2 位）。
+    if dicts.has_boost() then
         local zrm = ""
         for i = first, last do
             local t = tokens[i]
             if #t < 2 or not t:sub(1, 2):match("^[a-z][a-z]$") then break end
             zrm = zrm .. t:sub(1, 2)
-            local extra = dicts.lookup(zrm)
+            local extra = dicts.lookup_boost(zrm)
             if extra then
                 local count = i - first + 1
                 local out = by_end[count]
                 local had_main = out ~= nil and #out > 0
                 if not out then out = {}; by_end[count] = out; seen[count] = {}; exact[count] = {} end
                 local top_score = out[1] and out[1][2] or 0
-                local tail_score = out[#out] and out[#out][2] or (math.log(math.max(1e-4, (count * 2) / math.max(1, length))) - 0.15)
-                local boost_head, fallback_added = {}, 0
+                local protect_top = had_main and (count == 1 or lexicon_score(out[1][1]) >= 3.0)
+                local boost_head, boost_second = {}, {}
                 for _, dw in ipairs(extra) do
-                    if dw[3] then
+                    local item = seen[count][dw[1]]
+                    if protect_top then
+                        if item ~= out[1] then
+                            local score = top_score - 0.05 - #boost_second * 0.001
+                            if item then
+                                if score > item[2] then item[2] = score end
+                            else
+                                local added = { dw[1], score }
+                                seen[count][dw[1]] = added
+                                exact[count][dw[1]] = true
+                                boost_second[#boost_second + 1] = added
+                            end
+                        end
+                    else
                         local bonus = math.min(2.0, math.log(1 + dw[2]) * 0.15)
                         local score = top_score + 0.5 + bonus
-                        local item = seen[count][dw[1]]
                         if item then
                             if score > item[2] then item[2] = score end
                         else
@@ -550,19 +562,16 @@ local function words_from(env, tokens, first)
                             exact[count][dw[1]] = true
                             boost_head[#boost_head + 1] = added
                         end
-                    elseif not (count == 1 and had_main) and not seen[count][dw[1]] and fallback_added < 4 then
-                        fallback_added = fallback_added + 1
-                        local score = (had_main and (tail_score - 0.05) or tail_score) - fallback_added * 0.001
-                        local added = { dw[1], score }
-                        added.dict_fallback = true
-                        seen[count][dw[1]] = added
-                        exact[count][dw[1]] = true
-                        out[#out + 1] = added
                     end
                 end
                 if #boost_head > 0 then
                     for idx = #boost_head, 1, -1 do
                         table.insert(out, 1, boost_head[idx])
+                    end
+                end
+                if #boost_second > 0 then
+                    for idx = #boost_second, 1, -1 do
+                        table.insert(out, 2, boost_second[idx])
                     end
                 end
             end
@@ -662,43 +671,6 @@ local function fuzzy_sentences(env, tokens, beam)
         if #pending_fuzzy[first] > 0 then fuzzy_paths[first] = best_paths(pending_fuzzy[first], b) end
     end
     return fuzzy_paths[n] or {}
-end
-
--- 仅用于 fallback 大词库的次选整句补充：分离「不含 fallback 词库词」与「至少用过一次 fallback 词库词」的路径，
--- 避免主词库高频词把二次元/专名词挤出 EXTRA 列表，让下游 BPE / 逐字模型可以按上下文捞回首选。
-local function dict_sentences(env, tokens, beam)
-    local n = #tokens
-    local b = beam or 4
-    local pending_plain, pending_dict = {}, {}
-    for i = 1, n do pending_plain[i], pending_dict[i] = {}, {} end
-    local plain_paths = { [0] = { { "", 0 } } }
-    local dict_paths = {}
-    for first = 1, n do
-        local p_starts, d_starts = plain_paths[first - 1], dict_paths[first - 1]
-        if p_starts or d_starts then
-            for length, words in pairs(words_from(env, tokens, first)) do
-                local target = first + length - 1
-                local pb, db = pending_plain[target], pending_dict[target]
-                for _, word in ipairs(words) do
-                    local is_fb = word.dict_fallback == true
-                    if p_starts then
-                        local bucket = is_fb and db or pb
-                        for _, path in ipairs(p_starts) do
-                            bucket[#bucket + 1] = { path[1] .. word[1], path[2] + word[2] - env.word_penalty }
-                        end
-                    end
-                    if d_starts then
-                        for _, path in ipairs(d_starts) do
-                            db[#db + 1] = { path[1] .. word[1], path[2] + word[2] - env.word_penalty }
-                        end
-                    end
-                end
-            end
-        end
-        if #pending_plain[first] > 0 then plain_paths[first] = best_paths(pending_plain[first], b) end
-        if #pending_dict[first] > 0 then dict_paths[first] = best_paths(pending_dict[first], b) end
-    end
-    return dict_paths[n] or {}
 end
 
 
@@ -886,10 +858,10 @@ local function split_blocks(env, tokens, first, last, text, blocks)
     while i <= last do
         local by_length = words_from(env, tokens, i)
         local length = 1
-        if dicts.has_any() or learned.has_any() then
+        if dicts.has_boost() or learned.has_any() then
             for try = math.min(MAX_WORD_SYLLABLES, last - i + 1), 2, -1 do
                 local piece = char_sub(text, i - first + 1, i - first + try)
-                if piece and (dicts.has_word(piece) or learned.has(plain_code(tokens, i, i + try - 1) or "", piece)) then
+                if piece and (dicts.has_boost_word(piece) or learned.has(plain_code(tokens, i, i + try - 1) or "", piece)) then
                     length = try; break
                 end
             end
@@ -974,7 +946,23 @@ local function bytes_less(a, b)
     return #a < #b
 end
 
+local function load_lexicon()
+    if lexicon_data ~= nil then return end
+    -- 用户目录里的优先，没有就用安装包带的（共享目录）。
+    local f
+    for _, dir in ipairs({ rime_api.get_user_data_dir(), rime_api.get_shared_data_dir() }) do
+        f = io.open(dir .. "/nova_lexicon.txt", "r")
+        if f then break end
+    end
+    if not f then lexicon_data = false; return end
+    lexicon_data = f:read("a")
+    f:close()
+    lexicon_total = tonumber(lexicon_data:match("^#total\t(%d+)\n")) or 0
+    if lexicon_total <= 0 then lexicon_data = false end
+end
+
 local function lexicon_count(word)
+    if lexicon_data == nil then load_lexicon() end
     local data = lexicon_data
     if not data then return nil end
     local lo, hi = 1, #data + 1 -- 行首的范围 [lo, hi)
@@ -992,21 +980,6 @@ local function lexicon_count(word)
         if bytes_less(key, word) then lo = line_end + 1 else hi = start end
     end
     return nil
-end
-
-local function load_lexicon()
-    if lexicon_data then return end
-    -- 用户目录里的优先，没有就用安装包带的（共享目录）。
-    local f
-    for _, dir in ipairs({ rime_api.get_user_data_dir(), rime_api.get_shared_data_dir() }) do
-        f = io.open(dir .. "/nova_lexicon.txt", "r")
-        if f then break end
-    end
-    if not f then lexicon_data = false; return end
-    lexicon_data = f:read("a")
-    f:close()
-    lexicon_total = tonumber(lexicon_data:match("^#total\t(%d+)\n")) or 0
-    if lexicon_total <= 0 then lexicon_data = false end
 end
 
 -- 返回 piece 的切法（字数列表），不需要切时返回 nil。
@@ -1052,8 +1025,26 @@ end
 -- 所以词频越高的原首选要选越多次才让位（生僻的选 1 次、几百次的选 2 到 3 次、「我们」这种要选 5 次以上），
 -- 分没超过原首选的学到的词排在它后面；被退回的排在最后。分一样时原首选在前，学到的词之间最近手动选的在前。
 
-local function lexicon_score(text)
+lexicon_score = function(text)
     return text and math.log((lexicon_count(text) or 0) + 1, 10) or 0
+end
+
+-- 当前 App 从未手动选过该词，但其他 App 在用它（或该词来自词库插件）：
+-- 跨 App 隔离——不自动抢第 1 位、不贴 w 硬保护，仅保留在第 2 位供手选（在当前 App 选过 1 次后即解除限制）。
+local function learned_app_clamped(app, code, text)
+    if not app or app == "" then return false end
+    if learned_apps.picks(app, code, text) > 0 then return false end
+    return learned_apps.used_elsewhere(app, code, text) or dicts.has_entry(code, text)
+end
+
+-- 当前 App 下学到的词是否处于有效提权态（未全局退回、未在当前 App 退回、且未被跨 App 隔离钳制）。
+local function learned_effective_active(env, code, text)
+    if not code or code == "" then return false end
+    if not learned.active(code, text) then return false end
+    local app = env.learned_app or ""
+    if learned_apps.rejected(app, code, text) then return false end
+    if learned_app_clamped(app, code, text) then return false end
+    return true
 end
 
 -- 打了辅助码的音节（比 2 个字母长），char 要在「音节 + 辅助码」的翻译器结果里（辅助码绝对优先）。查询走 raw_words 的缓存。
@@ -1102,9 +1093,12 @@ learned_order = function(env, tokens, first, last)
                 rejected[#rejected + 1] = entry.text
             else
                 -- 在当前 App 里手动选过的再加一点分（nova_learned_apps，有上限），没选过时是 0。
+                -- 若该词只在别的 App 用过（或来自词库插件）且在当前 App 从未选过，则钳制在原首选后（不跨 App 抢第 1）。
+                local clamped = learned_app_clamped(env.learned_app, code, entry.text)
                 local app_bonus = learned_apps.bonus(env.learned_app, code, entry.text)
                 active[#active + 1] = { text = entry.text,
-                                        score = lexicon_score(entry.text) + (entry.picks or 1) + app_bonus }
+                                        score = lexicon_score(entry.text) + (entry.picks or 1) + app_bonus,
+                                        clamped = clamped }
             end
         end
     end
@@ -1125,7 +1119,7 @@ learned_order = function(env, tokens, first, last)
         end
     end
     for _, item in ipairs(active) do
-        if item.score > orig_score then add(item.text) end
+        if not item.clamped and item.score > orig_score then add(item.text) end
     end
     add(orig)
     for _, item in ipairs(active) do add(item.text) end
@@ -1139,8 +1133,8 @@ local function split_by_decoder(env, tokens, first, last, text, spans, blocks)
         local a, b = math.max(span[1], first), math.min(span[2], last)
         if a <= b then
             local piece = char_sub(text, a - first + 1, b - first + 1)
-            -- 学到的词、词库插件里的词不再按词表切。
-            local lengths = not (learned.has_text(piece) or dicts.has_word(piece)) and lexicon_split(piece)
+            -- 学到的词、boost 词库插件里的词不再按词表切；fallback 词库不参与分词粘连。
+            local lengths = not (learned.has_text(piece) or dicts.has_boost_word(piece)) and lexicon_split(piece)
             if lengths then
                 for _, length in ipairs(lengths) do
                     blocks[#blocks + 1] = { pinned = false, first = a, last = a + length - 1,
@@ -1219,12 +1213,80 @@ local function char_alternatives(env, tokens, offsets, block, k, result, seen)
             if word[1] == current then has_current = true end
         end
     end
+    -- 词库插件单字（如粤语 佢/係/冇/咗/唔/啲）：不抢前 3 个常用单字，但留出 1 格在首屏可见。
+    local tok = tokens[k]
+    if dicts.has_any() and #tok == 2 and tok:match("^[a-z][a-z]$") then
+        local extra = dicts.lookup(tok)
+        if extra then
+            local char_seen = {}
+            for _, item in ipairs(result) do char_seen[item.text] = true end
+            local fb_char = nil
+            for _, dw in ipairs(extra) do
+                local w = dw[1]
+                if utf8.len(w) == 1 and (allow_current or w ~= current) and not char_seen[w] then
+                    fb_char = w
+                    break
+                end
+            end
+            if fb_char then
+                local item = { text = fb_char, from = offsets[k], to = offsets[k] + #tok,
+                               share = share_of(weights, fb_char) }
+                local slot = (allow_current and not has_current) and (MAX_CHAR_ALTS - 1) or MAX_CHAR_ALTS
+                if #result < MAX_CHAR_ALTS then
+                    result[#result + 1] = item
+                elseif slot >= 1 then
+                    result[slot] = item
+                end
+                if k == block.first and seen then seen[fb_char] = true end
+            end
+        end
+    end
     if allow_current and not has_current and current ~= "" then
         local item = { text = current, from = offsets[k], to = offsets[k] + #tokens[k],
                        share = share_of(weights, current) }
         if #result >= MAX_CHAR_ALTS then result[MAX_CHAR_ALTS] = item else result[#result + 1] = item end
         if k == block.first and seen then seen[current] = true end
     end
+end
+
+-- 仅在连续音节全是纯 2 字母双拼（无辅助码、无通配符 V）时返回拼接编码，供词库插件备选查询。
+local function exact_code(tokens, first, last)
+    local parts = {}
+    for k = first, last do
+        local tok = tokens[k]
+        if #tok ~= 2 or not tok:match("^[a-z][a-z]$") then return nil end
+        parts[#parts + 1] = tok
+    end
+    return table.concat(parts)
+end
+
+-- 收集从 block.first 开始、可跨块覆盖 1..MAX_WORD_SYLLABLES 个音节的词库插件备选（同长优先，其次更长跨块词）。
+local function collect_dict_alts(tokens, offsets, block, seen, max_add)
+    if not dicts.has_any() or block.aux_words then return {} end
+    local out, dup = {}, {}
+    local length = block.last - block.first + 1
+    local function scan(len)
+        local last = block.first + len - 1
+        if last > #tokens or #out >= max_add then return end
+        local code = exact_code(tokens, block.first, last)
+        if not code then return end
+        local extra = dicts.lookup(code)
+        if not extra then return end
+        local to = offsets[last] + #tokens[last]
+        for _, dw in ipairs(extra) do
+            if #out >= max_add then break end
+            local word = dw[1]
+            if utf8.len(word) == len and word ~= block.text and not seen[word] and not dup[word] then
+                dup[word] = true
+                out[#out + 1] = { text = word, to = to }
+            end
+        end
+    end
+    scan(length)
+    for other = length + 1, math.min(MAX_WORD_SYLLABLES, #tokens - block.first + 1) do
+        scan(other)
+    end
+    return out
 end
 
 local function parse_qp_map(prop)
@@ -1287,10 +1349,12 @@ local function add_quanpin_split_alts(env, tokens, offsets, block, result, seen)
     end
 end
 
-local function alternatives(env, tokens, offsets, block, cursor_syllable)
+local function alternatives(env, tokens, offsets, block, cursor_syllable, include_dict)
     local result, seen = {}, { [block.text] = true }
+    local char_count = 0
     if cursor_syllable and block.last > block.first then
         char_alternatives(env, tokens, offsets, block, cursor_syllable, result, seen)
+        char_count = #result
     end
     local by_length = words_from(env, tokens, block.first)
     local function add(length, limit)
@@ -1332,6 +1396,29 @@ local function alternatives(env, tokens, offsets, block, cursor_syllable)
     for other = length - 1, 1, -1 do add(other, 1) end
     for other = length + 1, MAX_BLOCK_SYLLABLES do add(other, 1) end
     add(length, MAX_ALTS)
+    -- 词库插件备选（1..6 音节同长 + 跨块）：仅在焦点块（include_dict=true）注入，绝不进未聚焦的 pick_overview/listed，
+    -- 避免 nova_lm_filter 拿 fallback 词库备选去重排首选（单块非聚焦备选由 nova_lm_filter 之后的 nova_pairs_filter 注入）。
+    if include_dict and dicts.has_any() and not block.aux_words then
+        local dict_alts = collect_dict_alts(tokens, offsets, block, seen, 2)
+        if #dict_alts > 0 then
+            local used = 0
+            while used < #dict_alts and #result < MAX_ALTS do
+                used = used + 1
+                seen[dict_alts[used].text] = true
+                result[#result + 1] = dict_alts[used]
+            end
+            local keep_head = math.max(3, char_count)
+            local avail = math.min(#dict_alts - used, math.max(0, MAX_ALTS - keep_head))
+            if avail > 0 then
+                for i = 1, avail do
+                    local alt = dict_alts[used + i]
+                    seen[alt.text] = true
+                    table.insert(result, keep_head + i, alt)
+                end
+                while #result > MAX_ALTS do table.remove(result) end
+            end
+        end
+    end
     return result
 end
 
@@ -1396,7 +1483,7 @@ local function span_words(env, key, want, limit)
             end
         end
     end
-    if want >= 2 and dicts.has_any() then
+    if dicts.has_any() and #key == want * 2 and key:match("^[a-z]+$") then
         local extra = dicts.lookup(key)
         if extra then
             local boost_extra, fb_extra = {}, {}
@@ -1411,11 +1498,28 @@ local function span_words(env, key, want, limit)
                 end
             end
             if #boost_extra > 0 then
-                for i = #boost_extra, 1, -1 do table.insert(words, 1, boost_extra[i]) end
+                local protect_top = #words > 0 and (want == 1 or lexicon_score(words[1]) >= 3.0)
+                local insert_at = protect_top and 2 or 1
+                for i = #boost_extra, 1, -1 do table.insert(words, insert_at, boost_extra[i]) end
             end
-            for _, text in ipairs(fb_extra) do
-                if limit and #words >= limit then break end
-                words[#words + 1] = text
+            if #fb_extra > 0 then
+                if want == 1 then
+                    -- 单字词库词（如粤语 佢/係/冇/咗/唔/啲）插在常用前 12 字之后，不被 800 个生僻扩展字埋掉。
+                    local at = math.min(#words, 12) + 1
+                    local count = limit and math.min(#fb_extra, 4) or #fb_extra
+                    for i = count, 1, -1 do table.insert(words, at, fb_extra[i]) end
+                elseif limit then
+                    -- 翻页上限（PAGE_LIMIT = 36）下为 fallback 词库预留最多 4 格尾部槽位，避免高频音节挤没词库词。
+                    local keep_fb = math.min(#fb_extra, 4)
+                    local keep_main = math.max(0, limit - keep_fb)
+                    while #words > keep_main do table.remove(words) end
+                    for _, text in ipairs(fb_extra) do
+                        if #words >= limit then break end
+                        words[#words + 1] = text
+                    end
+                else
+                    for _, text in ipairs(fb_extra) do words[#words + 1] = text end
+                end
             end
             if limit then
                 while #words > limit do table.remove(words) end
@@ -1457,7 +1561,7 @@ end
 -- 后面接更多的单字和同长度词；选中整块（Tab、点词块、翻候选列）时整词在前，
 -- 后面接首字单字（从左到右拆词重选，含当前首字本身），避免翻页后全被尾字或大量同长词占满而改不到前面的字。
 local function all_alternatives(env, tokens, offsets, block, cursor_syllable, whole)
-    local result = alternatives(env, tokens, offsets, block, not whole and cursor_syllable or nil)
+    local result = alternatives(env, tokens, offsets, block, not whole and cursor_syllable or nil, true)
     local base_from = offsets[block.first]
     local seen = {}
     for _, alt in ipairs(result) do seen[alt.text .. ":" .. (alt.from or base_from)] = true end
@@ -1508,6 +1612,23 @@ local function all_alternatives(env, tokens, offsets, block, cursor_syllable, wh
         more(block.last, nil, same_len, PAGE_LIMIT - WHOLE_CHAR_RESERVE)
         more_chars(block.first, PAGE_LIMIT)
         more(block.last, nil, same_len, PAGE_LIMIT)
+    end
+    if dicts.has_any() and not block.aux_words and (whole or length == 1) then
+        local extra_seen = {}
+        for _, alt in ipairs(result) do
+            if (alt.from or base_from) == base_from then extra_seen[alt.text] = true end
+        end
+        local dict_more = collect_dict_alts(tokens, offsets, block, extra_seen, 6)
+        for _, alt in ipairs(dict_more) do
+            if #result >= PAGE_LIMIT then break end
+            if alt.to > offsets[block.last] + #tokens[block.last] then
+                local id = alt.text .. ":" .. base_from
+                if not seen[id] then
+                    seen[id] = true
+                    result[#result + 1] = alt
+                end
+            end
+        end
     end
     return result
 end
@@ -1712,9 +1833,10 @@ local function serialize(env, blocks, tokens, offsets, focus, ages, cursor_sylla
         if block.overview then flags = flags .. "o" end
         if block.uncertain then flags = flags .. "u" end
         if block.frozen then flags = flags .. "s" end
-        -- 块的文字是学到的词（nova_learned，没被退回）或来自 boost 优先小词库（dicts.has_boost_word）：nova_lm_filter 保护它；
-        -- fallback 大词库（默认）不贴 w 硬保护，交给语言模型结合上下文自由决定是否保留或纠偏。
-        if learned.active(plain_code(tokens, block.first, block.last) or "", block.text) or dicts.has_boost_word(block.text) then
+        -- 块的文字是当前 App 下有效的学词（未退回、未跨 App 隔离）或来自 boost 优先词库（dicts.has_boost_word）：
+        -- nova_lm_filter 保护它；fallback 词库（默认）不贴 w 硬保护。
+        if learned_effective_active(env, plain_code(tokens, block.first, block.last) or "", block.text)
+            or dicts.has_boost_word(block.text) then
             flags = flags .. "w"
         end
         local from, to = offsets[block.first], offsets[block.last] + #tokens[block.last]
@@ -1970,7 +2092,7 @@ local function apply_learned(env, blocks, tokens)
             if blocks[p].pinned or last == first then break end
             local order, _, orig_first = learned_order(env, tokens, first, last)
             local top = order and order[1]
-            if top and not orig_first and learned.active(plain_code(tokens, first, last), top) then
+            if top and not orig_first and learned_effective_active(env, plain_code(tokens, first, last), top) then
                 local parts, frozen = {}, false
                 for k = p, r do
                     parts[#parts + 1] = blocks[k].text
@@ -2459,7 +2581,7 @@ local function func(input, env)
             end
             context:set_property("nova_tree", tree)
             context:set_property("nova_tree_input", tree_input_key(context, seg))
-            context:set_property("nova_alt_label_start", hotkeys.number_one_commits(context) and "2" or "")
+            context:set_property("nova_alt_label_start", (hotkeys.number_one_commits and hotkeys.number_one_commits(context)) and "2" or "")
         end
         yield(shown)
         -- 固定之后只剩这一条整句，别的候选和固定段无关。
@@ -2487,18 +2609,6 @@ local function func(input, env)
                         if added > before then
                             f_added = f_added + 1
                             if f_added >= 2 then break end
-                        end
-                    end
-                end
-                if #tokens >= 2 and not partial and not has_aux(context.input:sub(seg._start + 1, stop))
-                    and dicts.has_fallback() and dicts.matches_fallback_tokens(tokens, MAX_WORD_SYLLABLES) then
-                    local d_added = 0
-                    for _, path in ipairs(dict_sentences(env, tokens, 4)) do
-                        local before = added
-                        emit_path(path[1])
-                        if added > before then
-                            d_added = d_added + 1
-                            if d_added >= 2 then break end
                         end
                     end
                 end

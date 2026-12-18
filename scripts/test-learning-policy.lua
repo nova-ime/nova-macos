@@ -558,4 +558,34 @@ do
         "events.delete 取不出字时是 nil")
 end
 
+-- 14. 规则 3c 与长句备选词库学词（跨块改单字 + 7+ 音节备选提词）
+do
+    local dict_set = {
+        ["wuhkyisi\t唔好意思"] = true,
+        ["yidi\t一啲"] = true,
+    }
+    local function dict_state(...)
+        local st = state(...)
+        st.dict_word = function(code, text) return dict_set[code .. "\t" .. text] == true end
+        return st
+    end
+    -- 唔|好|意思：只改了首字「唔」（单音节选块）+ 未选单字「好」+ 未选多字块「意思」→ 命中词库「唔好意思」自动学
+    eq(policy.decide(commit("wuhkyisi", "唔好意思",
+        { { 0, 2, "唔", "c" }, { 2, 4, "好" }, { 4, 8, "意思" } }), dict_state()),
+        { guard(learn("wuhkyisi", "唔好意思")) }, "14a 跨块单字改错命中词库「唔好意思」")
+    -- 买|一|啲|水（全单字块，或含多字块）：只改了「啲」→ 命中词库「一啲」
+    eq(policy.decide(commit("womlyidiuv", "我买一啲水",
+        { { 0, 4, "我买" }, { 4, 6, "一" }, { 6, 8, "啲", "c" }, { 8, 10, "水" } }), dict_state()),
+        { guard(learn("yidi", "一啲")) }, "14b 句中单字改错命中词库「一啲」")
+    -- 未选任何块直接空格上屏：即使命中词库也绝不学
+    eq(policy.decide(commit("wuhkyisi", "唔好意思",
+        { { 0, 2, "唔" }, { 2, 4, "好" }, { 4, 8, "意思" } }), dict_state()),
+        {}, "14c 未改过块不学词库词")
+    -- 7 音节整句备选上屏：提取其中改变且命中词库的子词「唔好意思」
+    eq(policy.decide(alternative("womfwuhkyisiaa", "我们唔好意思啊", "我们无好意思啊",
+        { { 0, 4, "我们" }, { 4, 12, "无好意思" }, { 12, 14, "啊" } }), dict_state()),
+        { guard(learn("wuhkyisi", "唔好意思")), select("我们唔好意思啊", {}) },
+        "14d 7+ 音节备选上屏提取改过的词库子词")
+end
+
 print(string.format("PASS %d learning-policy checks (nova_learn_policy)", n))

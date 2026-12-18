@@ -796,6 +796,7 @@ local function do_lookup(code, limit)
 
     local max_n = math.min(math.max(tonumber(limit) or 8, 1), 32)
     local out, seen = {}, {}
+    local fallback_entries = nil
 
     if dicts and dicts.sync and active_ctx then
         pcall(dicts.sync, active_ctx)
@@ -804,9 +805,14 @@ local function do_lookup(code, limit)
             for _, entry in ipairs(dlist) do
                 local w = entry[1]
                 if w and not seen[w] then
-                    seen[w] = true
-                    out[#out + 1] = { text = w, code_len = #code, quality = (entry[2] or 100) }
-                    if #out >= max_n then return out end
+                    if entry[3] then
+                        seen[w] = true
+                        out[#out + 1] = { text = w, code_len = #code, quality = (entry[2] or 100) }
+                        if #out >= max_n then return out end
+                    else
+                        if not fallback_entries then fallback_entries = {} end
+                        fallback_entries[#fallback_entries + 1] = entry
+                    end
                 end
             end
         end
@@ -831,6 +837,16 @@ local function do_lookup(code, limit)
                     }
                     if #out >= max_n then break end
                 end
+            end
+        end
+    end
+    if fallback_entries and #out < max_n then
+        for _, entry in ipairs(fallback_entries) do
+            local w = entry[1]
+            if w and not seen[w] then
+                seen[w] = true
+                out[#out + 1] = { text = w, code_len = #code, quality = (entry[2] or 100) }
+                if #out >= max_n then break end
             end
         end
     end

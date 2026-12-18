@@ -300,14 +300,37 @@ local function test_positions()
     eq(words(Y), "收到,守道,首道,受到,瘦到", "E 在 Y 里选得多：Y 里排前面")
     eq(words(X), base, "E 别的 App 不受影响")
     eq(words(""), base, "E 没有 App 不受影响")
-    -- 首道在 X 里又选了 3 次（全局 1.49 + 4 = 5.49 > 收到 3.26）：哪个 App 里都排第 1。
+    -- 首道在 X 里又选了 3 次（全局 1.49 + 4 = 5.49 > 收到 3.26）：
+    -- X 里排第 1；Y 里从未选过，跨 App 隔离钳制在原首选后（不抢 Y 的第 1 位，保留在第 2 位）。
     for _ = 1, 3 do learned.put("ubdk", "首道"); apps.put(X, "ubdk", "首道") end
-    eq(words(X), "首道,收到,守道,受到,瘦到", "E 首道选多了：X 里第 1")
-    eq(words(Y), "首道,收到,守道,受到,瘦到", "E 首道选多了：Y 里也第 1")
+    eq(words(X), "首道,收到,守道,受到,瘦到", "E 首道在 X 里选多了：X 里第 1")
+    eq(words(Y), "收到,首道,守道,受到,瘦到", "E 跨 App 真隔离：Y 里没选过不抢第 1，仅留第 2")
+    -- 在 Y 里也手选 1 次后，解除跨 App 钳制，Y 里也能排第 1。
+    apps.put(Y, "ubdk", "首道")
+    eq(words(Y), "首道,收到,守道,受到,瘦到", "E 在 Y 里手选 1 次后：Y 里也第 1")
     -- 在 Y 里把首道换掉（只在 Y 里退回）：Y 里首道退到原首选和学到的词后面；X 里照旧第 1，不会两边来回跳。
     apps.reject(Y, "ubdk", "首道")
     eq(words(Y), "收到,守道,首道,受到,瘦到", "E Y 里退回：首道排到被退回的位置")
     eq(words(X), "首道,收到,守道,受到,瘦到", "E X 里不受 Y 的退回影响")
+    -- build_tree 校验 w 标记：X 里带 w，Y 里被退回后不带 w、也不走 apply_learned 抢首选。
+    ctx.input = "ubdk"
+    ctx.composition = { empty = function() return false end, back = function() return { _start = 0, _end = 4, has_tag = function() return true end } end }
+    env.learned_app = X
+    env.cache, env.cache_size, env.raw, env.raw_size, env.orig, env.aux_chars = {}, 0, {}, 0, {}, {}
+    local tree_x = sentences._build_tree(env, { "ub", "dk" }, { _start = 0, _end = 4 }, Candidate("sentence", 0, 4, "收到"), 4, false)
+    local head_x = (tree_x:match("^([^\t]*)") or ""):match("^(.-)a%d+") or ""
+    check(tree_x:find("\t首道", 1, true) ~= nil and head_x:find("w", 1, true) ~= nil, "E X 里 build_tree 提权首道并带 w 标记：" .. tree_x)
+    env.learned_app = Y
+    env.cache, env.cache_size, env.raw, env.raw_size, env.orig, env.aux_chars = {}, 0, {}, 0, {}, {}
+    local tree_y = sentences._build_tree(env, { "ub", "dk" }, { _start = 0, _end = 4 }, Candidate("sentence", 0, 4, "收到"), 4, false)
+    local head_y = (tree_y:match("^([^\t]*)") or ""):match("^(.-)a%d+") or ""
+    check(tree_y:find("\t收到", 1, true) ~= nil and head_y:find("w", 1, true) == nil, "E Y 里退回后不提权、不带 w 标记：" .. tree_y)
+    -- 新 App Z 从未选过首道：跨 App 隔离不提权、不带 w。
+    env.learned_app = "com.example.z"
+    env.cache, env.cache_size, env.raw, env.raw_size, env.orig, env.aux_chars = {}, 0, {}, 0, {}, {}
+    local tree_z = sentences._build_tree(env, { "ub", "dk" }, { _start = 0, _end = 4 }, Candidate("sentence", 0, 4, "收到"), 4, false)
+    local head_z = (tree_z:match("^([^\t]*)") or ""):match("^(.-)a%d+") or ""
+    check(tree_z:find("\t收到", 1, true) ~= nil and head_z:find("w", 1, true) == nil, "E 新 App Z 里不跨 App 抢首选、不带 w：" .. tree_z)
     remove(L)
     remove(A)
 end

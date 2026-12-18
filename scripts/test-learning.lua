@@ -160,8 +160,8 @@ local function start(input, opts)
                   properties = { nova_keymap_dirs = "", nova_plugins_gen = "learning" } }
     ctx.commit_notifier, ctx.update_notifier = notifier(), notifier()
     local cands = {}
-    for _, c in ipairs(opts.cands or {}) do cands[#cands + 1] = { text = c[1], _start = c[2], _end = c[3] } end
-    local seg = { _start = 0, _end = #input, selected_index = 0 }
+    for _, c in ipairs(opts.cands or {}) do cands[#cands + 1] = { text = c[1], _start = c[2], _end = c[3], type = c[4] or "phrase" } end
+    local seg = { _start = 0, _end = #input, selected_index = opts.selected_index or 0 }
     seg.menu = {
         prepare = function(_, n) return math.min(n, #cands) end,
         get_candidate_at = function(_, i) return cands[i + 1] end,
@@ -1367,6 +1367,43 @@ local function run()
         eq(ctx:get_property("nova_flush"), "", "12g 不设 nova_flush")
         files(nil, nil, "12g")
         eq(read(R), nil, "12g nova_pairs.txt 没有建")
+    end
+
+    -- 12h. 普通列表里高亮第 2 位（selected_index=1，nova_learned / nova_pair）按 Shift+Delete：
+    --      能直接删掉 Nova 自造词/学词并触发 nova_flush，不再因为返回 2 给 Rime 而失效。
+    do
+        fresh()
+        write(L, row("ubdk", "首道", 5))
+        local ctx, env = start("ubdk", {
+            tree = tree(block("0oa0", 0, 4, "ubdk", "收到")),
+            cands = { { "收到", 0, 4, "sentence" }, { "首道", 0, 4, "nova_learned" } },
+            selected_index = 1,
+            props = { nova_list = "ubdk" } })
+        eq(press(env, DELETE, { shift = true }), 1, "12h 列表第 2 位 nova_learned Shift+Delete 吃掉按键")
+        expect({ "learned.remove ubdk 首道", "pairs.remove ubdk 首道", "bounds.drop_block ubdk 首道" }, "12h 删第 2 位自造词")
+        files(nil, "", "12h 已从 nova_learned.txt 删除")
+        eq(ctx:get_property("nova_flush"), "1", "12h 设 nova_flush")
+        eq(ctx:get_property("nova_lm_forget"), "首道\n", "12h 通知 nova_lm 忘掉")
+
+        fresh()
+        write(R, "xyyu\t星语\n")
+        local ctx2, env2 = start("xyyu", {
+            tree = tree(block("0oa0", 0, 4, "xyyu", "性欲")),
+            cands = { { "性欲", 0, 4, "sentence" }, { "星语", 0, 4, "nova_pair" } },
+            selected_index = 1,
+            props = { nova_list = "xyyu" } })
+        eq(press(env2, DELETE, { shift = true }), 1, "12h 列表第 2 位 nova_pair Shift+Delete 吃掉按键")
+        eq(read(R), "", "12h 已从 nova_pairs.txt 删除")
+        eq(ctx2:get_property("nova_flush"), "1", "12h nova_pair 设 nova_flush")
+
+        -- 非自造词（普通词库候选）仍返回 2 交给 Rime
+        fresh()
+        local _, env3 = start("ubdk", {
+            tree = tree(block("0oa0", 0, 4, "ubdk", "收到")),
+            cands = { { "收到", 0, 4, "sentence" }, { "受到", 0, 4, "phrase" } },
+            selected_index = 1,
+            props = { nova_list = "ubdk" } })
+        eq(press(env3, DELETE, { shift = true }), 2, "12h 非自造词交给 Rime")
     end
 
     -- 13. 同一次上屏里同一个词只记一次。
