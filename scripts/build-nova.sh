@@ -19,8 +19,10 @@ fi
 scripts/build-librime.sh
 # GPT-2 插件每次都重编（几秒）。以前只拷 lib/rime-plugins 里现成的那份，nova_lm.cc 改了也没进安装包（1.0.5.5 前发现）。
 nova-lm/build.sh
+NOVA_ARCHS="${NOVA_ARCHS:-arm64 x86_64}"
 xcodebuild -project Squirrel.xcodeproj -scheme Squirrel -configuration Release \
-  -derivedDataPath build-release CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO NOVA_PRERELEASE="$NOVA_PRERELEASE" build
+  -derivedDataPath build-release ARCHS="$NOVA_ARCHS" ONLY_ACTIVE_ARCH=NO \
+  CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO NOVA_PRERELEASE="$NOVA_PRERELEASE" build
 
 APP=build-release/Build/Products/Release/Squirrel.app
 FW="$APP/Contents/Frameworks"
@@ -95,9 +97,11 @@ echo "已放入 Nova 数据：$(du -sh "$SS" | cut -f1)"
 # 纯 ane 模式不依赖 ggml / libomp，仅放入插件并补上指向 Frameworks 的 rpath。
 PLUG=lib/rime-plugins/librime-nova-lm.dylib
 if [ -f "$PLUG" ]; then
+  GGML_DIR="${NOVA_GGML_DIR:-.scratch/ggml-universal}"
   GGML=()
-  while IFS= read -r lib; do GGML+=("$lib"); done \
-    < <(otool -L "$PLUG" | awk '$1 ~ /\/libggml[^\/]*\.dylib$/ {print $1}')
+  while IFS= read -r lib; do [ -n "$lib" ] && GGML+=("$lib"); done \
+    < <(otool -L "$PLUG" | awk '$1 ~ /libggml[^\/]*\.dylib$/ {print $1}' | sort -u)
+  OMP_DEP="$(otool -L "$PLUG" | awk '$1 ~ /libomp\.dylib$/ {print $1}' | head -n 1 || true)"
   mkdir -p "$FW/rime-plugins"
   rm -f "$FW"/libggml*.dylib "$FW/libomp.dylib"
   rm -rf "$FW/rime-plugins/nova-lm"
@@ -106,44 +110,62 @@ if [ -f "$PLUG" ]; then
   install_name_tool -add_rpath @loader_path/.. "$FW/rime-plugins/librime-nova-lm.dylib" 2>/dev/null || true
 
   if [ "${#GGML[@]}" -gt 0 ]; then
-    BREW="$(brew --prefix)"
-    for lib in "${GGML[@]}"; do
-      [ -f "$lib" ] || { echo "插件链接的 $lib 不在了（Homebrew 升级过 ggml？）。先运行 nova-lm/build.sh 重编插件。"; exit 1; }
-    done
     mkdir -p "$FW/rime-plugins/nova-lm"
     cp lib/rime-plugins/nova-lm/*.so "$FW/rime-plugins/nova-lm/"
-    cp "${GGML[@]}" "$BREW/opt/libomp/lib/libomp.dylib" "$FW/"
-    chmod u+w "$FW"/libggml*.dylib "$FW/libomp.dylib" "$FW/rime-plugins/nova-lm"/*.so
-    CHANGES=(-change "$BREW/opt/libomp/lib/libomp.dylib" @rpath/libomp.dylib)
-    install_name_tool -id @rpath/libomp.dylib "$FW/libomp.dylib" 2>/dev/null
+    CHANGES=()
     for lib in "${GGML[@]}"; do
       name="$(basename "$lib")"
-      install_name_tool -id "@rpath/$name" "$FW/$name" 2>/dev/null
-      install_name_tool -add_rpath @loader_path "$FW/$name" 2>/dev/null
-      CHANGES+=(-change "$lib" "@rpath/$name")
+      if [ -f "$lib" ]; then
+        src="$lib"
+      elif [ -f "$GGML_DIR/lib/$name" ]; then
+        src="$GGML_DIR/lib/$name"
+      else
+        echo "插件链接的 $lib 不在 $GGML_DIR/lib。先运行 scripts/build-ggml.sh 和 nova-lm/build.sh 重编插件。" >&2
+        exit 1
+      fi
+      cp -L "$src" "$FW/$name"
+      chmod u+w "$FW/$name"
+      install_name_tool -id "@rpath/$name" "$FW/$name" 2>/dev/null || true
+      install_name_tool -add_rpath @loader_path "$FW/$name" 2>/dev/null || true
+      if [ "$lib" != "@rpath/$name" ]; then
+        CHANGES+=(-change "$lib" "@rpath/$name")
+      fi
     done
-    for f in "$FW"/libggml*.dylib "$FW/rime-plugins/librime-nova-lm.dylib" "$FW"/rime-plugins/nova-lm/*.so; do
-      install_name_tool "${CHANGES[@]}" "$f" 2>/dev/null
-    done
+    if [ -n "$OMP_DEP" ]; then
+      OMP_SRC="$OMP_DEP"
+      [ -f "$OMP_SRC" ] || OMP_SRC="$(brew --prefix)/opt/libomp/lib/libomp.dylib"
+      cp -L "$OMP_SRC" "$FW/libomp.dylib"
+      chmod u+w "$FW/libomp.dylib"
+      install_name_tool -id @rpath/libomp.dylib "$FW/libomp.dylib" 2>/dev/null || true
+      if [ "$OMP_DEP" != "@rpath/libomp.dylib" ]; then
+        CHANGES+=(-change "$OMP_DEP" @rpath/libomp.dylib)
+      fi
+    fi
+    chmod u+w "$FW/rime-plugins/nova-lm"/*.so
+    if [ "${#CHANGES[@]}" -gt 0 ]; then
+      for f in "$FW"/libggml*.dylib "$FW/rime-plugins/librime-nova-lm.dylib" "$FW"/rime-plugins/nova-lm/*.so; do
+        install_name_tool "${CHANGES[@]}" "$f" 2>/dev/null || true
+      done
+    fi
     for f in "$FW"/rime-plugins/nova-lm/*.so; do
-      install_name_tool -add_rpath @loader_path/../.. "$f" 2>/dev/null
-      for dep in $(otool -L "$f" | awk '$1 ~ /^@rpath\/libggml/ {print $1}'); do
+      install_name_tool -add_rpath @loader_path/../.. "$f" 2>/dev/null || true
+      for dep in $(otool -L "$f" | awk '$1 ~ /^@rpath\/libggml/ {print $1}' | sort -u); do
         [ -f "$FW/${dep#@rpath/}" ] || { echo "$(basename "$f") 要的 ${dep#@rpath/} 不在 app 里。先运行 nova-lm/build.sh 重编插件。"; exit 1; }
       done
     done
-    for f in "$FW"/libggml*.dylib "$FW/libomp.dylib" "$FW/rime-plugins/librime-nova-lm.dylib" \
-             "$FW"/rime-plugins/nova-lm/*.so; do
-      codesign --force --sign - "$f"
+    for f in "$FW"/libggml*.dylib "$FW/rime-plugins/librime-nova-lm.dylib" "$FW"/rime-plugins/nova-lm/*.so; do
+      [ -f "$f" ] && codesign --force --sign - "$f"
     done
-    if otool -L "$FW"/libggml*.dylib "$FW/libomp.dylib" "$FW/rime-plugins/librime-nova-lm.dylib" \
-         "$FW"/rime-plugins/nova-lm/*.so | grep -q /opt/homebrew; then
-      echo "打包后的 GPT-2 插件仍引用 /opt/homebrew"; exit 1
+    [ -f "$FW/libomp.dylib" ] && codesign --force --sign - "$FW/libomp.dylib"
+    if otool -L "$FW"/libggml*.dylib "$FW/rime-plugins/librime-nova-lm.dylib" \
+         "$FW"/rime-plugins/nova-lm/*.so | grep -Eq '/opt/homebrew|/usr/local|\.scratch'; then
+      echo "打包后的 GPT-2 插件仍引用外部绝对路径"; exit 1
     fi
-    echo "已放入 GPT-2 插件（ANE/CPU）和 ggml。"
+    echo "已放入 GPT-2 插件（ANE/CPU/Metal Universal）和 ggml。"
   else
     codesign --force --sign - "$FW/rime-plugins/librime-nova-lm.dylib"
-    if otool -L "$FW/rime-plugins/librime-nova-lm.dylib" | grep -q /opt/homebrew; then
-      echo "打包后的 ANE 插件仍引用 /opt/homebrew"; exit 1
+    if otool -L "$FW/rime-plugins/librime-nova-lm.dylib" | grep -Eq '/opt/homebrew|/usr/local|\.scratch'; then
+      echo "打包后的 ANE 插件仍引用外部绝对路径"; exit 1
     fi
     echo "已放入纯 ANE GPT-2 插件（无 ggml / libomp 依赖）。"
   fi
