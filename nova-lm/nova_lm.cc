@@ -2931,6 +2931,15 @@ class NovaLmFilter : public rime::Filter {
     return true;
   }
 
+  // A single Han character can merge with the first word of a continuation.
+  // Only the dense, unconditioned BPE path has a reusable pre-context node.
+  bool short_bpe_prefix(const Model &m, const vector<int> &ids) const {
+    return m.bpe_v3 && !m.lm.is_hybrid() && !m.lm.has_pinyin_cond() &&
+           pending_u32_.empty() && history_.size() == 1 &&
+           history_[0] >= 0x4e00 && history_[0] <= 0x9fff &&
+           ids.size() == m.nl_toks.size() + 2;
+  }
+
   // Valid root + trailing context (+ optional pinyin-conditioned lookahead prefix); reserve 128 positions for candidates.
   void prepare(Model &m, const vector<string> *pinyin_keys = nullptr) {
     vector<int> want{m.cls};
@@ -2982,7 +2991,10 @@ class NovaLmFilter : public rime::Filter {
       parent = m.lm.add(parent, t);
       if (parent < 0) throw std::runtime_error("context exceeds model capacity");
     }
-    m.lm.flush(true);  // only final context node logits are needed!
+    // A pending prefix may later become committed history with identical
+    // token IDs. The context cache above must retain the same logits either way.
+    const bool keep_prefix = m.bpe_v3 && want.size() == m.nl_toks.size() + 2;
+    m.lm.flush(!keep_prefix);
     m.owner = this;
     context_ = want;
     tail_ = parent;
@@ -4203,28 +4215,33 @@ class NovaLmFilter : public rime::Filter {
     }
     if (cands.empty()) return false;
 
+    // Keep the original beam and short-phrase ranking. Once there is
+    // enough right context to repick, rescore all candidates with the same
+    // prefix, removing the artificial token boundary after a lone Han glyph.
+    const bool joint = n_syl >= static_cast<size_t>(std::max(3, repick_min_syllables_)) &&
+                       tail_ > 0 && short_bpe_prefix(m, context_);
+    const int score_tail = joint ? tail_ - 1 : tail_;
     // Exact canonical BPE + clause-end EOS + dictionary rescore in ONE shared-prefix tree flush!
-    vector<const vector<int> *> seqs;
-    vector<int> end_nodes;
+    vector<const vector<int> *> seqs, joined;
     seqs.reserve(cands.size());
-    end_nodes.reserve(cands.size());
-    bool any_new_nodes = false;
-    for (const auto &c : cands) {
-      const auto &ids = general_tokens(m, c);
+    if (joint) joined.reserve(cands.size());
+    const int before = m.lm.size();
+    auto add_path = [&](int start, const vector<int> &ids) {
       vector<context_helpers::Piece> ps;
       ps.reserve(ids.size());
       for (int id : ids) ps.push_back({id, 0, 0});
-      int prev_lm_sz = m.lm.size();
-      int en = ps.empty() ? tail_ : token_prefixes_.add(m.lm, tail_, ps);
-      if (en < 0) {
+      return !ps.empty() && token_prefixes_.add(m.lm, start, ps) >= 0;
+    };
+    for (const auto &c : cands) {
+      seqs.push_back(&general_tokens(m, c));
+      if (joint) joined.push_back(&general_tokens(m, history_ + c));
+      if ((!seqs.back()->empty() && !add_path(tail_, *seqs.back())) ||
+          (joint && !add_path(score_tail, *joined.back()))) {
         *tree_full = true;
         return false;
       }
-      if (m.lm.size() > prev_lm_sz) any_new_nodes = true;
-      seqs.push_back(&ids);
-      end_nodes.push_back(en);
     }
-    if (any_new_nodes) m.flush();
+    if (m.lm.size() > before) m.flush();
 
     auto word_ok = [&](const u32string &w, size_t pos) -> bool {
       bool has_poly = false;
@@ -4251,18 +4268,14 @@ class NovaLmFilter : public rime::Filter {
     u32string best_c = top;
     out_scored->clear();
     out_scored->reserve(cands.size());
-    for (size_t ci = 0; ci < cands.size(); ++ci) {
-      const auto &ids = *seqs[ci];
-      if (ids.empty()) continue;
-      int nd = tail_;
-      float s2 = 0.f;
-      bool ok = true;
+    auto path_score = [&](int nd, const vector<int> &ids, float &score) {
+      if (ids.empty()) return false;
+      score = 0.f;
       for (int id : ids) {
-        s2 += m.lm.logp(nd, id);
+        score += m.lm.logp(nd, id);
         nd = token_prefixes_.child(nd, id);
-        if (nd < 0) { ok = false; break; }
+        if (nd < 0) return false;
       }
-      if (!ok) continue;
       float eos_lp = 0.f;
       if (!m.punct_ids.empty()) {
         float mx = -1e30f;
@@ -4276,6 +4289,17 @@ class NovaLmFilter : public rime::Filter {
         eos_lp = mx + (float)std::log(z_e);
       }
 
+      score += EOS_W * eos_lp;
+      return true;
+    };
+    // Compare boundary tokens with the joint model, but retain ordinary
+    // score differences between continuations of the SAME boundary token.
+    // Context retokenization alone must not flip an unrelated final syllable.
+    struct Boundary { float split = -INFINITY, merged = -INFINITY; };
+    std::unordered_map<int, Boundary> boundaries;
+    for (size_t ci = 0; ci < cands.size(); ++ci) {
+      float s2;
+      if (!path_score(tail_, *seqs[ci], s2)) continue;
       float lex_lp = 0.f;
       int nw = (int)n_syl;
       float wr_pen = 0.f;
@@ -4316,12 +4340,35 @@ class NovaLmFilter : public rime::Filter {
           j = i;
         }
       }
-      float sc = s2 + EOS_W * eos_lp + W_RD * (rd_single + wr_pen) + W_LEX * lex_lp - W_NW * (float)nw +
-                 sentence_memory_bonus(cands[ci]);
-      out_scored->emplace(cands[ci], sc);
-      if (sc > best_sc) {
-        best_sc = sc;
+      const float memory = sentence_memory_bonus(cands[ci]);
+      auto with_prior = [&](float score) {
+        return score + W_RD * (rd_single + wr_pen) + W_LEX * lex_lp - W_NW * (float)nw + memory;
+      };
+      const float split = with_prior(s2);
+      if (joint) {
+        float merged;
+        if (!path_score(score_tail, *joined[ci], merged)) continue;
+        auto &group = boundaries[joined[ci]->front()];
+        group.split = std::max(group.split, split);
+        group.merged = std::max(group.merged, with_prior(merged));
+      }
+      out_scored->emplace(cands[ci], split);
+      if (!joint && split > best_sc) {
+        best_sc = split;
         best_c = cands[ci];
+      }
+    }
+    if (joint) {
+      for (size_t ci = 0; ci < cands.size(); ++ci) {
+        auto found = out_scored->find(cands[ci]);
+        if (found == out_scored->end()) continue;
+        const auto &group = boundaries.at(joined[ci]->front());
+        float &sc = found->second;
+        sc = group.merged + (sc - group.split);
+        if (sc > best_sc) {
+          best_sc = sc;
+          best_c = cands[ci];
+        }
       }
     }
     if (out_scored->empty()) return false;
