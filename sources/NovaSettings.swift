@@ -346,6 +346,7 @@ enum NovaOptions {
             ("nova_overview_mode", overviewMode),
             ("nova_lm_input_style", inputStyle),
             ("nova_lm_auto_fix", String(autoFixChars)),
+            ("nova_aux_scheme", NovaAux.scheme),
             ("nova_plugins_gen", String(NovaPluginStore.generation))]
   }
 }

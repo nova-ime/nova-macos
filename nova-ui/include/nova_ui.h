@@ -136,6 +136,7 @@ typedef struct {
   int letter_break_count;
   /* 词块树备选编号起点（0 或 1 均为从 1 起；keymap 插件开启 number_one_commits 时为 2）。 */
   int alt_label_start;
+  const char* annotations; /* optional display-only labels */
 } NovaUIContent;
 
 /* ---- nova_tree 解析 ---- */
@@ -192,6 +193,7 @@ typedef struct {
   const char* prop_pending_prefix;
   /* 属性 nova_alt_label_start（"2" 表示备选从 2 起编号），没有传 NULL。 */
   const char* prop_alt_label_start;
+  const char* prop_annotations; /* optional display-only labels */
 } NovaUIAssembleInput;
 
 typedef struct NovaUIContentHandle NovaUIContentHandle;

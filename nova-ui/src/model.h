@@ -62,6 +62,7 @@ struct NovaUIContentHandle {
   NovaUITree tree;
   std::vector<int> letter_map;
   std::vector<int> letter_breaks;
+  std::string annotations;
   std::vector<std::string> label_s, text_s, comment_s;
   std::vector<NovaUICandidate> candidates;
   NovaUIContent view;

@@ -78,6 +78,15 @@ NovaUIContentHandle* nova_ui_rime_assemble(void* api, uintptr_t session, const N
   in.prop_pending_prefix = has_pending ? pending.c_str() : nullptr;
   in.prop_alt_label_start = has_alt_start ? alt_start.c_str() : nullptr;
 
+  in.prop_annotations = nullptr;
+  std::string annotations, source, generation, scheme;
+  if (has_tree && Property(api, session, "nova_annotations", 1024, &annotations) && !annotations.empty()) {
+    Property(api, session, "nova_aux_scheme", 256, &scheme);
+    Property(api, session, "nova_plugins_gen", 64, &generation);
+    if (Property(api, session, "nova_annotation_source", 16384, &source) &&
+        source == std::string(in.input) + "\n" + cursor + "\n" + generation + "\n" + scheme + "\n" + tree)
+      in.prop_annotations = annotations.c_str();
+  }
   std::string output;
   Property(api, session, "nova_output", 64, &output);
   std::vector<std::string> texts;

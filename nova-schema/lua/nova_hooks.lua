@@ -1270,7 +1270,19 @@ local function make_sandbox_env(plugin)
         xpcall = safe_xpcall,
         error = error,
         assert = assert,
-        nova = make_nova_api(plugin),
+        -- 注释插件从加载开始就不持有普通 API，不能提前保存可写函数。
+        nova = plugin.capabilities.candidate_annotation and {
+            get_setting = function(key, fallback)
+                local value = plugin.settings[key]
+                if value == nil then return fallback end
+                return value
+            end,
+            aux_code = function(id)
+                if active_hook_name == "on_annotate" and plugin.annotation_codes then
+                    return run_trusted(plugin.annotation_codes, id)
+                end
+            end,
+        } or make_nova_api(plugin),
     }
 end
 
@@ -1392,6 +1404,9 @@ local function load_plugin(raw_dir, ctx, load_order)
             log.error(string.format("nova_hooks: '%s' hook.lua must return a table", id))
         end
         return nil
+    end
+    if plugin.capabilities.candidate_annotation then
+        hooks = {on_annotate=hooks.on_annotate}
     end
     plugin.hooks = hooks
     return plugin
@@ -1604,7 +1619,101 @@ function filter.init(env)
 end
 
 function filter.fini(env)
+    env.annotation_reader = nil
     env.nova_lookup_tr = nil
+end
+
+-- 注释只接收最终可见备选的副本。每轮重建标识，不把文本写回树。
+local annotation_epoch = 0
+local function annotate(ctx, env)
+    if not ctx.set_property then return end
+    if (ctx:get_property("nova_annotations") or "") ~= "" then
+        ctx:set_property("nova_annotations", "")
+        ctx:set_property("nova_annotation_source", "")
+    end
+    if #plugins == 0 then return end
+    local subscribers = {}
+    for _, p in ipairs(plugins) do
+        if not p.disabled and p.capabilities.candidate_annotation and plugin_allows_point(p, "filter")
+            and type(p.hooks.on_annotate) == "function" then subscribers[#subscribers+1] = p end
+    end
+    if #subscribers == 0 then return end
+    local input, tree = ctx.input or "", ctx:get_property("nova_tree") or ""
+    if input == "" or input:gsub("V", ""):find("[%u`]") or tree == "" or #tree > 8190 then return end
+    local rows, focus = {}, false
+    for line in tree:gmatch("[^\n]+") do
+        local row = {}
+        for field in (line.."\t"):gmatch("(.-)\t") do row[#row+1] = field end
+        if #row < 5 or row[1]:find("[xt]") then return end
+        if row[1]:find("f") then focus = true end
+        rows[#rows+1] = row
+    end
+    annotation_epoch = annotation_epoch + 1
+    local items, labels = {}, {}
+    for b, row in ipairs(rows) do
+        if row[1]:find(focus and "f" or "o") then
+            for j = 6, #row do
+                local text = row[j]:match("^[^\31]*")
+                if utf8.len(text) == 1 and #items < 9 then
+                    local key = b..":"..(j-5)
+                    items[#items+1] = {id=annotation_epoch..":"..key, key=key, text=text}
+                end
+            end
+        end
+    end
+    if #items == 0 then return end
+    -- 只在插件实际请求时查码。反查句柄属于当前引擎，不跨方案或重载复用。
+    local texts, codes, results = {}, {}, {}
+    for _, item in ipairs(items) do texts[item.id] = item.text end
+    local function code_for(id)
+        local text = texts[id]
+        if not text then return nil end
+        if codes[text] ~= nil then return codes[text] or nil end
+        codes[text] = false
+        local stamp = loaded_stamp .. "\n" .. (ctx:get_property("nova_aux_scheme") or "")
+        if not env.annotation_reader or env.annotation_reader.stamp ~= stamp then
+            local ok, reverse = pcall(ReverseLookup, "nova_wx")
+            env.annotation_reader = {stamp=stamp, reverse=ok and reverse}
+        end
+        local reverse = env.annotation_reader.reverse
+        if not reverse then return nil end
+        local found, readings = pcall(function() return reverse:lookup(text) end)
+        if not found or type(readings) ~= "string" then return nil end
+        local code
+        for reading in readings:gmatch("%S+") do
+            local value = reading:match(";([a-z][a-z])$")
+            if value and code and code ~= value then return nil end
+            code = value or code
+        end
+        codes[text] = code or false
+        return code
+    end
+    for _, p in ipairs(subscribers) do
+        local view = {}
+        for i, item in ipairs(items) do view[i] = {id=item.id, text=item.text} end
+        p.annotation_codes = code_for
+        local success, out = call_hook(nil, nil, p, "on_annotate", p.hooks.on_annotate, view, {})
+        p.annotation_codes = nil
+        if success and type(out) == "table" then
+            for _, item in ipairs(items) do
+                local v = out[item.id]
+                local s = type(v) == "table" and v.label
+                if not labels[item.key] and type(s) == "string" and #s > 0 and #s <= 64
+                    and (utf8.len(s) or 17) <= 16 and not s:find("[%c/\\:]")
+                    and not s:find("\194[\128-\159]") and not s:find("\226\128[\139-\175]")
+                    and not s:find("\226\129[\160-\175]") and (v.color == nil or v.color == "dim" or v.color == "primary")
+                    and (v.size == nil or (type(v.size) == "number" and v.size >= 8 and v.size <= 20 and v.size%1 == 0)) then
+                    labels[item.key] = true
+                    results[#results+1] = item.key..":"..(v.color or "dim")..":"..math.floor(v.size or 12)..":"..s
+                end
+            end
+        end
+    end
+    if #results > 0 then
+        ctx:set_property("nova_annotation_source", input.."\n"..(ctx:get_property("nova_cursor") or "").."\n"..
+            (ctx:get_property("nova_plugins_gen") or "").."\n"..(ctx:get_property("nova_aux_scheme") or "").."\n"..tree)
+        ctx:set_property("nova_annotations", table.concat(results, "\n"))
+    end
 end
 
 function filter.func(translation, env)
@@ -1619,8 +1728,15 @@ function filter.func(translation, env)
         end
     end
     if not has_filter then
+        -- 上游惰性生成树。先取首项，再读属性，不因注释遍历整张候选表。
+        local first = true
         for cand in translation:iter() do
+            if first then annotate(ctx, env); first = false end
             yield(cand)
+        end
+        if first and ctx.set_property and (ctx:get_property("nova_annotations") or "") ~= "" then
+            ctx:set_property("nova_annotations", "")
+            ctx:set_property("nova_annotation_source", "")
         end
         return
     end
@@ -1681,6 +1797,7 @@ function filter.func(translation, env)
         end
     end
 
+    annotate(ctx, env)
     for _, cand in ipairs(cands) do
         emit_candidate(cand, 0, 0)
     end

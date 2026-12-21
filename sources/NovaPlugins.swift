@@ -287,7 +287,7 @@ struct NovaPluginCheck {
     "punct": [],
     "font": ["families"],
   ]
-  static let allowedCapabilities: Set<String> = ["clear_composition", "override_empty_tree", "toggle_mode", "transform_text"]
+  static let allowedCapabilities: Set<String> = ["candidate_annotation", "clear_composition", "override_empty_tree", "toggle_mode", "transform_text"]
   static let allowedHookPoints: Set<String> = [
     "key", "translate", "filter", "commit", "idle",
     "on_key", "on_translate", "on_filter", "on_commit", "on_idle",
@@ -1903,7 +1903,9 @@ enum NovaPlugins {
 
   static func scan(builtin: URL?, user: URL?, novaVersion: String = NovaPluginCheck.novaVersion) -> [NovaPlugin] {
     let cacheURL = user?.appendingPathComponent(".scan_cache.tsv")
-    var diskCache = loadDiskScanCache(cacheURL, novaVersion: novaVersion)
+    // 相同数字版本的不同测试版可能支持不同权限，旧版不得复用新版校验结果。
+    let scanVersion = novaVersion + ":annotations-v1"
+    var diskCache = loadDiskScanCache(cacheURL, novaVersion: scanVersion)
     var diskDirty = false
     var byID = [String: NovaPlugin]()
     for (root, isBuiltin) in [(builtin, true), (user, false)] {
@@ -1974,7 +1976,7 @@ enum NovaPlugins {
       }
     }
     if diskDirty {
-      saveDiskScanCache(cacheURL, entries: diskCache, novaVersion: novaVersion)
+      saveDiskScanCache(cacheURL, entries: diskCache, novaVersion: scanVersion)
     }
     return byID.values.sorted { a, b in
       let ia = builtinOrder.firstIndex(of: a.id) ?? Int.max, ib = builtinOrder.firstIndex(of: b.id) ?? Int.max

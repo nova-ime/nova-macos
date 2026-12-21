@@ -1513,6 +1513,36 @@ static void TestSkinSpecAndArrange() {
 }
 
 void TestAltLabelStart() {
+  {
+    auto tree = Line("0o", 0, 2, "ni", "你", {"妮"});
+    NovaUIAssembleInput x = {};
+    x.input = "ni";
+    x.prop_tree = tree.c_str();
+    x.num_candidates = 1;
+    x.prop_annotations = "1:1:dim:12:nb";
+    Assembled a(x);
+    CHECK(std::string(a.v->blocks[0].alts[0].text) == "妮");
+    for (bool linear : {true, false}) for (bool upward : {true, false})
+      for (bool share : {true, false}) for (double size : {14., 20., 28.}) {
+        Laid layout(*a.v, size, linear, share, 900, upward);
+        CHECK(layout.Run("妮") && layout.Run("nb") && layout.Run("1"));
+        CHECK(layout.Run("nb") && layout.Run("nb")->font_size == 12);
+        int pins = 0;
+        for (int i = 0; i < layout.v->hit_count; ++i) {
+          const auto& h = layout.v->hits[i];
+          if (h.action == NOVA_ACTION_PIN && h.value == 1) ++pins;
+        }
+        CHECK(pins == 1);
+      }
+    for (int width : {45, 900}) {
+      Laid layout(*a.v, 15, false, false, width, false);
+      bool seen = false;
+      for (int i = 0; i < layout.v->run_count; ++i)
+        if (std::string(layout.v->runs[i].text) == "nb") seen = true;
+      CHECK(seen == (width == 900));
+    }
+  }
+
   // Overview mode with prop_alt_label_start = "2": labels and NOVA_ACTION_PIN start from 2.
   {
     std::string tree = Line("0o", 0, 4, "gvdh", "归档", {"柜当", "龟档"}) +

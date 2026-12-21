@@ -17,6 +17,7 @@
     "settings"
   ],
   "allowed_capabilities": [
+    "candidate_annotation",
     "clear_composition",
     "override_empty_tree",
     "toggle_mode",
