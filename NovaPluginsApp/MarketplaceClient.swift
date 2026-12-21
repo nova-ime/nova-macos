@@ -20,6 +20,28 @@ struct MarketPlugin: Identifiable, Hashable, Decodable {
   let homepage: String
   let source: String
   let minNovaVersion: String
+  struct Compatibility: Decodable, Hashable {
+    let macos: String
+    let requires: [String]
+  }
+  let compat: Compatibility?
+
+  // The manifest minimum still uses the numeric core, never the beta suffix.
+  func supportsBuild(_ version: String,
+                     suffix: String = Bundle.main.object(forInfoDictionaryKey: "NovaPrerelease") as? String ?? "") -> Bool {
+    guard let compat else { return true }
+    let build = suffix.isEmpty || version.contains("-") ? version : version + "-" + suffix
+    guard compat.macos.range(of: #"^[0-9]+(\.[0-9]+){1,3}(-(alpha|beta|rc)\.[0-9]+)?$"#, options: .regularExpression) != nil,
+          NovaPluginCheck.compareVersions(build, compat.macos) >= 0 else { return false }
+    return compat.requires.allSatisfy { feature in
+      if feature == "theme:skin-v1" { return true }
+      if feature.hasPrefix("type:") {
+        return NovaPluginCheck.types.contains(String(feature.dropFirst(5)))
+      }
+      return NovaPluginCheck.allowedCapabilities.contains(feature)
+    }
+  }
+
   /// 只在索引里出现（不在 manifest 里）：插件从这个 Nova 版本起被本体取代，
   /// 本机版本（去掉测试版后缀）大于等于它时插件中心不列出。
   let replacedInNova: String
@@ -86,6 +108,8 @@ struct MarketPlugin: Identifiable, Hashable, Decodable {
     self.homepage = str(["homepage"])
     self.source = str(["source"])
     self.minNovaVersion = str(["min_nova", "min_nova_version", "minNovaVersion"])
+    let key = DynamicKey(stringValue: "compat")!
+    self.compat = c.contains(key) ? try c.decode(Compatibility.self, forKey: key) : nil
     self.replacedInNova = str(["replaced_in_nova"])
     self.package = str(["package", "path", "file"])
     self.downloadURL = str(["download_url", "downloadURL", "url"])
@@ -376,6 +400,9 @@ final class MarketplaceClient {
   /// 调用方在使用完返回的临时文件 URL 后负责删除其所在父目录或文件。
   func downloadVerifiedPackage(entry: MarketPlugin, novaVersion: String,
                                progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+    guard entry.supportsBuild(novaVersion) else {
+      throw MarketplaceError.downloadFailed("当前 Nova 版本不支持该插件所需的功能。")
+    }
     if !entry.minNovaVersion.isEmpty,
        NovaPluginCheck.compareVersions(NovaPluginCheck.coreVersion(novaVersion), entry.minNovaVersion) < 0 {
       throw MarketplaceError.incompatibleNovaVersion(required: entry.minNovaVersion, current: novaVersion)

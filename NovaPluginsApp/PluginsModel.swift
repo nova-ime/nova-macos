@@ -219,6 +219,7 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
   }
 
   func isCompatible(_ entry: MarketPlugin) -> Bool {
+    guard entry.supportsBuild(config.novaVersion) else { return false }
     guard !entry.minNovaVersion.isEmpty else { return true }
     return !Self.isNewerVersion(entry.minNovaVersion, than: NovaPluginCheck.coreVersion(config.novaVersion))
   }
@@ -365,7 +366,7 @@ final class PluginCenterStore: ObservableObject, @unchecked Sendable {
       do {
         let (reg, _) = try await marketClient.fetchRegistry()
         await MainActor.run {
-          self.marketPlugins = reg.plugins.filter { !self.isRetired($0) }
+          self.marketPlugins = reg.plugins.filter { !self.isRetired($0) && $0.supportsBuild(self.config.novaVersion) }
           self.marketUpdatedAt = reg.updatedAt
           self.marketLoading = false
           self.marketError = nil

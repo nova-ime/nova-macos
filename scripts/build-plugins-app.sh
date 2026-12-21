@@ -26,6 +26,11 @@ rm -rf "$OUT"
 mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources"
 lipo -create "${BINS[@]}" -output "$OUT/Contents/MacOS/NovaPlugins"
 sed "s/@VERSION@/${VERSION}/g" NovaPluginsApp/Info.plist > "$OUT/Contents/Info.plist"
+# Keep the numeric bundle version for legacy checks, and forward the build suffix separately.
+PRE=$(/usr/libexec/PlistBuddy -c 'Print :NovaPrerelease' "$APP/Contents/Info.plist" 2>/dev/null || true)
+if [ -n "$PRE" ]; then
+  plutil -replace NovaPrerelease -string "$PRE" "$OUT/Contents/Info.plist"
+fi
 [ -f "$APP/Contents/Resources/Rime.icns" ] && cp "$APP/Contents/Resources/Rime.icns" "$OUT/Contents/Resources/"
 plutil -lint "$OUT/Contents/Info.plist" > /dev/null
 codesign --force --sign - "$OUT"
