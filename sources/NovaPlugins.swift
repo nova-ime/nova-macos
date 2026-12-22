@@ -287,7 +287,7 @@ struct NovaPluginCheck {
     "punct": [],
     "font": ["families"],
   ]
-  static let allowedCapabilities: Set<String> = ["candidate_annotation", "clear_composition", "override_empty_tree", "toggle_mode", "transform_text"]
+  static let allowedCapabilities: Set<String> = ["candidate_annotation", "clear_composition", "override_empty_tree", "navigation", "capture_keys", "toggle_mode", "transform_text"]
   static let allowedHookPoints: Set<String> = [
     "key", "translate", "filter", "commit", "idle",
     "on_key", "on_translate", "on_filter", "on_commit", "on_idle",
@@ -521,6 +521,9 @@ struct NovaPluginCheck {
           errors.append("capabilities 应为列表或逗号分隔字符串")
         } else {
           let items: [String] = m.lists["capabilities"] ?? (m["capabilities"] ?? "").split(separator: ",").map { NovaManifest.asciiTrim($0) }.filter { !$0.isEmpty }
+          if items.contains("capture_keys") && !items.contains("navigation") {
+            errors.append("capture_keys 必须同时声明 navigation")
+          }
           for item in items where !Self.allowedCapabilities.contains(item) {
             errors.append("capabilities 含有未知能力：\(item)")
           }

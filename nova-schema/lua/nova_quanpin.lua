@@ -40,8 +40,13 @@
 -- 别的时候照旧是选词键。选自然码时这个处理器什么都不做。
 
 local tree_keys = require("nova_tree_keys")
+local syllable = require("nova_syllables")
 local layouts = require("nova_layout")
 local hotkeys = require("nova_hotkeys")
+
+-- Components have separate env tables; navigation must use this context's converter.
+local navigation_sessions = require("nova_navigation_session")
+local function navigation_env(ctx) return navigation_sessions.lookup(ctx, "quanpin") end
 
 local TABLE_FILE = "nova_quanpin.txt"
 local GARBAGE = -40.0
@@ -426,15 +431,52 @@ local function layout_of(ctx)
 end
 
 -- 别家双拼的一串键切成单元：每两个键一个音节，末尾单独一个键是没打完的音节。
+-- 非法双拼键对不能借用自然码的读音。只在声、韵键含义唯一且命中已开启
+-- 的模糊规则时纠回合法音节（小鹤 db = din → ding）。换表后重新推导。
+local sp_finals = setmetatable({}, { __mode = "k" })
+local function sp_syllable(layout, pair, fuzzy)
+    if #pair ~= 2 then return end
+    local sp = T.sp[layout]
+    if sp[pair] or not fuzzy or layout == "zrm" then return sp[pair] end
+    local ini = T.sp_initial[layout][pair:sub(1, 1)]
+    if not ini then return end
+    local finals = sp_finals[sp]
+    if not finals then
+        finals = {}
+        for keys, syllable in pairs(sp) do
+            local initial, final = split_syllable(syllable)
+            if initial ~= "" then
+                local k = keys:sub(2)
+                if finals[k] == nil then finals[k] = final
+                elseif finals[k] ~= final then finals[k] = false end
+            end
+        end
+        sp_finals[sp] = finals
+    end
+    local final = finals[pair:sub(2)]
+    if not final then return end
+    local initial = ({ v = "zh", i = "ch", u = "sh" })[ini] or ini
+    local slot = T.fuzzy_typo[initial .. final]
+    if not slot then return end
+    local target
+    for _, rule in pairs(slot) do
+        if groups_enabled(rule.groups, fuzzy) and T.sp_key[layout][rule.target] then
+            if target and target ~= rule.target then return end
+            target = rule.target
+        end
+    end
+    return target
+end
+
 -- abbrev（开关 sp_abbrev，默认关）：末尾单独一个声母键当简拼（声母键 + V，和全拼的简拼一样），
 -- 只打 l 出「了」，iifjl（小鹤）出「吃饭了」。前面有切不成音节的键时不换：两两配对已经错开了。
-local function sp_segment(text, layout, abbrev)
-    local sp, first, out = T.sp[layout], T.sp_first[layout], {}
+local function sp_segment(text, layout, abbrev, fuzzy)
+    local first, out = T.sp_first[layout], {}
     local i = 1
     local clean = true
     while i <= #text do
         local pair = text:sub(i, i + 1)
-        local syllable = #pair == 2 and sp[pair]
+        local syllable = sp_syllable(layout, pair, fuzzy)
         if syllable then
             out[#out + 1] = { raw = pair, code = T.code[syllable], kind = "s", syl = syllable }
             i = i + 2
@@ -466,12 +508,12 @@ local function sp_initial_code(layout, ch)
 end
 
 -- closed：这段后面紧跟着用户打的分隔符 '：整段只有一个键时也当声母，不当没打完的音节。
-local function sp_slide(text, layout, after_abbr, closed)
-    local sp, first, out = T.sp[layout], T.sp_first[layout], {}
+local function sp_slide(text, layout, after_abbr, closed, fuzzy)
+    local first, out = T.sp_first[layout], {}
     local i = 1
     while i <= #text do
         local pair = text:sub(i, i + 1)
-        local syllable = #pair == 2 and sp[pair]
+        local syllable = sp_syllable(layout, pair, fuzzy)
         local ch = text:sub(i, i)
         local prev_j = (#out > 0 and out[#out].kind == "j") or (#out == 0 and after_abbr)
         local ini = sp_initial_code(layout, ch)
@@ -495,11 +537,11 @@ end
 -- 纯简拼：按两键对齐一个完整音节都切不出（偶数长度），而且每一对两个键都按声母读时能对上一个两字的词，
 -- 就全按声母（avwm 是 av|wm，都不是音节，「按照」「我们」都有，出 a'v'w'm；小鹤 vw 虽然是 zhei，但跨在两对中间，
 -- 不算）。qkwm 的 qk 是音节，照滑动切分出 qk'w'm「请我们」。整词由 lookup(code, chars) 判定（不算拼出来的整句）。
-local function sp_pure(text, layout, units, lookup)
+local function sp_pure(text, layout, units, lookup, fuzzy)
     if not lookup or #text < 2 or #text > 8 or #text % 2 == 1 then return units end
-    local sp, all = T.sp[layout], {}
+    local all = {}
     for i = 1, #text, 2 do
-        if sp[text:sub(i, i + 1)] then return units end
+        if sp_syllable(layout, text:sub(i, i + 1), fuzzy) then return units end
         local a = sp_initial_code(layout, text:sub(i, i))
         local b = sp_initial_code(layout, text:sub(i + 1, i + 1))
         if not a or not b or not lookup(a .. WILDCARD .. b .. WILDCARD, 2) then return units end
@@ -668,6 +710,7 @@ end
 -- 一段原始字母（可能夹着大写和 '）切成单元。prev、after_abbr、at_start 同上。
 local function tokenize(raw, prev, after_abbr, layout, fuzzy, partial, at_start, abbrev, slide, lookup)
     local sp = layout and layout ~= "quanpin"
+    if sp and raw:find("[%u`]") then fuzzy = nil end
     local out, pos = {}, 1
     while pos <= #raw do
         local run = raw:match(sp and "^[%l;]+" or "^%l+", pos)
@@ -678,9 +721,9 @@ local function tokenize(raw, prev, after_abbr, layout, fuzzy, partial, at_start,
             local delim_before = pos > 1 and raw:sub(pos - 1, pos - 1) == "'"
             local delim_after = raw:sub(pos + #run, pos + #run) == "'"
             local units = sp and (slide and not aux_next
-                    and sp_pure(run, layout, sp_slide(run, layout, (after_abbr and pos == 1) or delim_before, delim_after),
-                        lookup)
-                    or sp_segment(run, layout, abbrev and not aux_next))
+                    and sp_pure(run, layout, sp_slide(run, layout, (after_abbr and pos == 1) or delim_before, delim_after, fuzzy),
+                        lookup, fuzzy)
+                    or sp_segment(run, layout, abbrev and not aux_next, fuzzy))
                 or segment(run, prev, after_abbr, fuzzy, partial, at_start and pos == 1)
             for _, unit in ipairs(units) do out[#out + 1] = unit end
             pos = pos + #run
@@ -809,6 +852,7 @@ end
 
 -- 拼音光标移到 r。focused=false 时回到末尾、没有焦点。移动光标时备选回到第一页。
 local function set_raw_cursor(ctx, units, r, focused)
+    ctx:set_property("nova_jump_before", "")
     ctx:set_property("nova_char_at", "")
     if focused then
         local c = code_cursor(units, r)
@@ -919,6 +963,7 @@ local function publish(env, ctx)
     end
     ctx:set_property("nova_qp_raw", concat(units, "raw"))
     ctx:set_property("nova_qp_map", table.concat(map, ","))
+    ctx:set_property("nova_qp_syllables", syllable.mark(units))
     -- 最后一个单元只占一个编码字母时，它打的字母（nihaozho 的 zho 是 v）：空格部分上屏后按原样重新打
     -- （nova_tree_keys.commit_before_pending，nova-windows#39）。占多个编码字母（中间删过字母的乱码 iba）时为空。
     local last = units[#units]
@@ -985,6 +1030,7 @@ local function reset(env, ctx)
     if (ctx:get_property("nova_qp_raw") or "") ~= "" then
         ctx:set_property("nova_qp_raw", "")
         ctx:set_property("nova_qp_map", "")
+        ctx:set_property("nova_qp_syllables", "")
         ctx:set_property("nova_qp_last", "")
     end
     if (ctx:get_property("nova_qp_caret") or "") ~= "" then ctx:set_property("nova_qp_caret", "") end
@@ -1124,6 +1170,7 @@ local function init(env)
     local ctx = env.engine.context
     sync_algebra(ctx)
     env.units, env.code, env.passthrough = {}, "", false
+    navigation_sessions.attach(ctx, "quanpin", env)
     env.update = ctx.update_notifier:connect(function(c)
         env.layout = layout_of(c)
         if not env.layout or c.input == "" then
@@ -1143,6 +1190,7 @@ local function init(env)
 end
 
 local function fini(env)
+    navigation_sessions.release(env.engine.context, "quanpin", env)
     env.update:disconnect()
 end
 
@@ -1159,7 +1207,7 @@ local function func(key, env)
     local edit_act = action == "transpose" or action == "kill_line" or action == "kill_block"
     local chorded = key:alt() or key:ctrl()
     if chorded and not move and not edit_act then return 2 end
-    if env.layout == "quanpin" then
+    if env.layout and env.layout ~= "zrm" then
         local groups = fuzzy_groups(ctx)
         env.fuzzy = next(groups) and groups or nil
     else
@@ -1380,66 +1428,73 @@ local function fuzzy_alts_for_tokens(ctx, tokens)
     return table.concat(lines, ";"), signature
 end
 
--- 全拼切分歧义（如 xian -> xi+an「西安」、qie -> qi+e「企鹅」、fangan -> fang+an「方案」/fan+gan「反感」）：
--- 返回与当前编码不同的所有合法两音节切分对应的 4 字节自然码。
-local function alt_splits(raw, cur_code)
-    if type(raw) ~= "string" or #raw < 3 or #raw > 12 or not raw:match("^%l+$") then return nil end
-    load_table()
-    local out, seen = nil, {}
-    for k = 1, #raw - 1 do
-        local s1 = SYLL_ALIAS[raw:sub(1, k)] or raw:sub(1, k)
-        local s2 = SYLL_ALIAS[raw:sub(k + 1)] or raw:sub(k + 1)
-        local c1, c2 = T.code[s1], T.code[s2]
-        if c1 and c2 then
-            local code = c1 .. c2
-            if code ~= cur_code and not seen[code] then
-                seen[code] = true
-                out = out or {}
-                out[#out + 1] = code
-            end
-        end
-    end
-    return out
+local graph = require("nova_qp_graph")
+local function qp_graph(raw)
+    return graph.new(raw, load_table().code, SYLL_ALIAS)
 end
 
--- 对一段 1–4 音节的全拼单元生成所有「单处局部重切」变体（某 1 音节 1->2，或相邻 2 音节 2->2），
--- 覆盖 xianshi->西安市(2->3)、xinxianquan->信息安全(3->4)、gongjingai->宫颈癌(3->3)、danganguan->档案馆(3->3) 等。
-local function alt_splits_for_span(raw_pieces, codes)
-    if not raw_pieces or not codes or #raw_pieces ~= #codes or #codes == 0 or #codes > 4 then return nil end
-    local out, seen = nil, {}
-    local function push(code)
-        if not seen[code] then
-            seen[code] = true
-            out = out or {}
-            out[#out + 1] = code
-        end
-    end
-    local function build(i, j, repl)
-        local parts = {}
-        for k = 1, i - 1 do parts[#parts + 1] = codes[k] end
-        parts[#parts + 1] = repl
-        for k = j + 1, #codes do parts[#parts + 1] = codes[k] end
-        return table.concat(parts)
-    end
-    for i = 1, #codes do
-        local sp1 = alt_splits(raw_pieces[i], codes[i])
-        if sp1 then
-            for _, alt in ipairs(sp1) do push(build(i, i, alt)) end
-        end
-        if i < #codes then
-            local sp2 = alt_splits(raw_pieces[i] .. raw_pieces[i + 1], codes[i] .. codes[i + 1])
-            if sp2 then
-                for _, alt in ipairs(sp2) do push(build(i, i + 1, alt)) end
+-- 主解码仍按原来的单处重切顺序查词，不把辅码猜测加入主候选。
+local function alt_splits_for_span(pieces, codes)
+    if not pieces or not codes or #pieces ~= #codes or #codes == 0 or #codes > 4 then return nil end
+    local raw = table.concat(pieces)
+    if not raw:match("^[a-z]+$") then return nil end
+    local g = qp_graph(raw)
+    if not g then return nil end
+    local out, seen, from = {}, {}, 0
+    for i, piece in ipairs(pieces) do
+        local stop = from + #piece
+        for j = i, math.min(i + 1, #codes) do
+            local last = j == i and stop or stop + #pieces[j]
+            if last - from >= 3 and last - from <= 12 then
+                graph.pairs(g, from, last, function(pair)
+                    if pair == table.concat(codes, "", i, j) then return end
+                    local code = table.concat(codes, "", 1, i-1) .. pair .. table.concat(codes, "", j+1)
+                    if not seen[code] then
+                        seen[code] = true
+                        out[#out+1] = code
+                    end
+                end)
             end
         end
+        from = stop
     end
-    return out
+    return #out > 0 and out or nil
+end
+
+local function alt_splits(raw, cur_code)
+    if type(raw) ~= "string" then return nil end
+    return alt_splits_for_span({raw}, {cur_code or ""})
+end
+
+-- Trusted navigation bridge. Never expose mutable units or retain an engine outside its lifecycle.
+local function navigation_snapshot(ctx)
+    local env = navigation_env(ctx)
+    if not env or env.passthrough or env.code ~= ctx.input or not env.layout
+        or layout_of(ctx) ~= env.layout then return nil end
+    local units = env.units or {}
+    local map, r = { 0 }, 0
+    for _, unit in ipairs(units) do
+        for k = 1, #unit.code do map[#map + 1] = k == #unit.code and r + #unit.raw or r end
+        r = r + #unit.raw
+    end
+    local cursor, focused = raw_cursor_of(ctx, units, #ctx.input)
+    return { raw = concat(units, "raw"), map = map, cursor = cursor, focused = focused,
+        path = graph.primary(units) }
+end
+
+local function navigation_move(ctx, position)
+    local snapshot = navigation_snapshot(ctx)
+    if not snapshot or type(position) ~= "number" or position ~= math.floor(position)
+        or position < 0 or position > #snapshot.raw then return false end
+    set_raw_cursor(ctx, navigation_env(ctx).units, position, true)
+    return true
 end
 
 -- _tokenize / _alternates 只给离线测试用；_load 还给 nova_english 查音节表。
 return { init = init, func = func, fini = fini, _tokenize = tokenize, _load = load_table,
          _alternates = unit_alternates, _groups = fuzzy_groups, uses_semicolon = uses_semicolon,
+         navigation_snapshot = navigation_snapshot, navigation_move = navigation_move,
          active_layout = active_layout, sp_pair_to_zrm = sp_pair_to_zrm,
          sp_initial_to_zrm = sp_initial_to_zrm, sp_keys_copy = sp_keys_copy,
          pinyin_to_zrm = pinyin_to_zrm, fuzzy_alts_for_tokens = fuzzy_alts_for_tokens,
-         alt_splits = alt_splits, alt_splits_for_span = alt_splits_for_span }
+         qp_graph = qp_graph, alt_splits = alt_splits, alt_splits_for_span = alt_splits_for_span }

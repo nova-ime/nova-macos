@@ -84,6 +84,7 @@
 --   （没有要退回的、没有 [ ] 动过的边界，那两组是空的，不出现。「柜当」是学到的词时
 --    先是一组 { op = "reject", code = "gvdh", text = "柜当" }，「归档」照样学。）
 local M = {}
+local syllable = require("nova_syllables")
 
 -- 全拼简拼的音节是「声母键 + 通配符」两个字符（nVhV），见 nova.schema.yaml 的 abbrev 规则和 nova_quanpin。
 local WILDCARD = "V"
@@ -94,9 +95,9 @@ local MAX_WORD_SYLLABLES = 6  -- 删词时盖住这块的词最长几个音节�
 function M.code_of(input, from, to)
     local parts, pos = {}, from + 1
     while pos <= to do
-        local token = input:match("^[a-z][a-z][A-Z]?[A-Z]?", pos) or input:match("^[a-z]" .. WILDCARD, pos)
+        local token = syllable.token(input, pos)
         -- 简拼的音节不是确定的读音，不学。
-        if not token or token:sub(2, 2) == WILDCARD then return "" end
+        if not token or pos + #token - 1 > to or token:sub(2, 2) == WILDCARD then return "" end
         parts[#parts + 1] = token:sub(1, 2)
         pos = pos + #token
     end

@@ -1232,6 +1232,46 @@ do
     ReverseLookup = nil
 end
 
+-- 旁路查词记录仅在本回调里有效，不相信插件复制、修改或跨回调保存的条目。
+do
+    local dir = tmp_root .. "/graph_proof/"
+    mkdir(dir)
+    write_file(dir .. "hook.lua", [[
+        local saved
+        return {on_filter = function(cands, c)
+            local item = nova.lookup("niREhk", 1)[1]
+            local previous = saved
+            saved = nova.lookup("niREhk", 1)[1]
+            if previous then
+                nova.tree.add_alts(c, 1, {previous})
+            else
+                item.text = "伪造"
+                nova.tree.add_alts(c, 1, {item, {text = "你好"}})
+            end
+            return cands
+        end}
+    ]])
+    ctx.get_option = function(_, k) return k == "quanpin" end
+    ctx.input = "nirehk"
+    ctx:set_property("nova_hooks", dir)
+    ctx:set_property("nova_plugins_gen", "graph_proof")
+    ctx:set_property("nova_qp_raw", "nirehao")
+    ctx:set_property("nova_qp_split_codes", "")
+    local old_segment, old_set = Segment, Set
+    Segment, Set = function() return {} end, function(v) return v end
+    env.nova_lookup_tr = { query = function() return stream({Candidate("phrase", 0, 6, "你好")}) end }
+    yield = function() end
+    for i = 1, 2 do
+        ctx:set_property("nova_tree", "0\t0\t6\tnirehk\t你热好")
+        hooks.filter.func(stream({Candidate("phrase", 0, 6, "你热好")}), env)
+        local tree = ctx:get_property("nova_tree")
+        check(tree:find("你好", 1, true) and (i == 2 or tree:find("伪造", 1, true)), "hook ran: " .. tree .. " " .. (errors[#errors] or ""))
+        check(ctx:get_property("nova_qp_split_codes") == "", "no forged or stale graph reading")
+    end
+    Segment, Set = old_segment, old_set
+    env.nova_lookup_tr = nil
+end
+
 hooks.processor.fini(env)
 os.execute('rm -rf "' .. tmp_root .. '"')
 

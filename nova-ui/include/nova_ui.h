@@ -204,7 +204,7 @@ void nova_ui_content_free(NovaUIContentHandle* handle);
 /* ---- 排版 ---- */
 
 typedef enum {
-  NOVA_SELECTED_CHAR_INVERT = 0,   /* 默认规则：焦点块底/字反色（focus_text 做底，focus 做字） */
+  NOVA_SELECTED_CHAR_INVERT = 0,   /* 兼容模式：焦点块底/字反色（focus_text 做底，focus 做字） */
   NOVA_SELECTED_CHAR_UNDERLINE = 1 /* 下划线：保持焦点字色，选中字底部画 focus_text 下划线 */
 } NovaUISelectedCharStyle;
 
@@ -267,7 +267,7 @@ typedef struct {
   double column_gap;   /* 词块之间的距离（12） */
   double row_height;   /* 行高 / 字号（1.5） */
   double chip_height;  /* 词块高 / 字号（1.6） */
-  int selected_char_style; /* NovaUISelectedCharStyle，默认 0（反色） */
+  int selected_char_style; /* NovaUISelectedCharStyle，主题默认下划线，零初始化保留旧版反色 */
   int preview_alt_style;   /* NovaUIPreviewAltStyle，默认 0（虚线） */
 } NovaUIStyle;
 

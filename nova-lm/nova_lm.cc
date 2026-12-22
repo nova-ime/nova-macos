@@ -5555,7 +5555,11 @@ class NovaLmFilter : public rime::Filter {
       // The fallback is only where nova_sentences hung the column for its own reasons (tail, single block):
       // a purple block it picked that GPT-2 re-picked or turned orange was already judged above.
       for (int i = 0; i < (int)blocks.size() && column < 0; i++)
-        if (!blocks[i].chosen && head_has(blocks[i], 'o') && !head_has(blocks[i], 'c')) {
+        // A single fuzzy syllable still needs its alternatives after an LM swap:
+        // the ordinary Rime menu contains exact readings only.
+        if (!blocks[i].chosen && head_has(blocks[i], 'o') &&
+            (!head_has(blocks[i], 'c') ||
+             (blocks.size() == 1 && keys.size() == 1 && !alts.empty() && blocks[i].swapped))) {
           column_list = column_alts(i, false);
           if (!column_list.empty()) column = i;
         }

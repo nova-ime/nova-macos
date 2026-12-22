@@ -10,7 +10,7 @@
 # 不碰 ~/Library/NovaSquirrel 或系统输入法，使用独立临时目录并在退出时清理。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="$ROOT/build-release/Build/Products/Release/Squirrel.app"
+APP="${NOVA_APP:-$ROOT/build-release/Build/Products/Release/Squirrel.app}"
 FW="$APP/Contents/Frameworks"
 SS="$APP/Contents/SharedSupport"
 PLUGINS_REPO="${NOVA_PLUGINS_DIR:-$ROOT/../nova-plugins/plugins}"
@@ -165,6 +165,7 @@ int main(int argc, char** argv) {
 
   Runner r{api, sid};
 #include "scripts/annotation-replay.inc"
+#include "scripts/navigation-replay.inc"
   if (const char* plugin = getenv("NOVA_ANNOTATION_EXAMPLE")) {
     r.setup("zrm", "");
     auto first = r.type_and_get_cand0("ni");
@@ -491,6 +492,7 @@ int main(int argc, char** argv) {
     api->set_property(sid, "nova_fuzzy", "");
   }
 
+#include "scripts/issues-beta10.inc"
   api->destroy_session(sid);
   api->finalize();
   if (failures > 0) {

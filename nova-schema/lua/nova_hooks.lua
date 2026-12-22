@@ -97,6 +97,19 @@ local active_engine = nil
 local active_hook_name = nil  -- 当前正在执行的回调名（nova.commit_text 只允许在 on_key / on_idle 中调用）
 local active_ctx = nil
 local active_env = nil  -- 当前回调所属组件的 env（每个会话的 processor / translator / filter 各一份）
+local pending_navigation, pending_capture
+local capture = require("nova_capture")
+local function navigation_module() return require("nova_navigation") end
+-- 保留内核对辅助码的边界解析，但不得把保护状态的定位权限交给插件。
+local function plugin_navigation(ctx)
+    local input = ctx.input or ""
+    if input:gsub("V", ""):find("[%u`]") then return nil end
+    for line in (ctx:get_property("nova_tree") or ""):gmatch("[^\n]+") do
+        if line:match("^[^a\t]*[xt]") then return nil end
+    end
+    local state = navigation_module().snapshot(ctx)
+    if state and not state.raw:gsub("V", ""):find("[%u`]") then return state end
+end
 local active_lookup_count = 0
 local rng_seeded = false
 
@@ -667,6 +680,43 @@ local function tree_blocks(ctx)
     return out
 end
 
+-- 回调内的查词凭据。只认引擎返回的原对象和原文，不从插件字段接受学词读音。
+local lookup_paths
+local function remember_lookup(code, out)
+    if active_hook_name ~= "on_filter" or not code:find("%u") or #out == 0
+        or not quanpin or not quanpin.qp_graph or not active_ctx or not active_ctx.get_option
+        or not active_ctx:get_option("quanpin")
+        or not active_ctx.input:match("^[a-z]+$") then return end
+    if not lookup_paths then
+        local raw = active_ctx:get_property("nova_qp_raw") or ""
+        local g = quanpin.qp_graph(raw)
+        lookup_paths = { codes = {}, items = {}, raw = raw, input = active_ctx.input }
+        if g then
+            require("nova_qp_graph").paths(g, true, function(query, reading)
+                if #reading >= 4 then lookup_paths.codes[query] = reading end
+            end)
+        end
+    end
+    local reading = lookup_paths.codes[code]
+    if not reading or #reading >= #lookup_paths.input then return end
+    for _, item in ipairs(out) do
+        if utf8.len(item.text) == #reading // 2 then
+            lookup_paths.items[item] = { text = item.text, reading = reading }
+        end
+    end
+end
+
+local function bind_lookup(c, item, text)
+    local proof = lookup_paths and lookup_paths.items[item]
+    if not proof or c ~= active_ctx or proof.text ~= text or c.input ~= lookup_paths.input
+        or c:get_property("nova_qp_raw") ~= lookup_paths.raw then return end
+    local key = c.input .. "\t" .. lookup_paths.raw .. "\n"
+    local saved = c:get_property("nova_qp_split_codes") or ""
+    if saved:sub(1, #key) ~= key then saved = key:sub(1, -2) end
+    local marked = require("nova_syllables").mark_pairs(proof.reading)
+    c:set_property("nova_qp_split_codes", saved .. "\n+" .. marked .. "\t" .. text)
+end
+
 local function tree_add_alts(ctx, block_idx, new_alts, opts)
     local c = unwrap_ctx(ctx)
     if not c or not c.get_property or type(new_alts) ~= "table" or #new_alts == 0 then
@@ -736,6 +786,9 @@ local function tree_add_alts(ctx, block_idx, new_alts, opts)
                 encoded = encoded .. "\31" .. tostring(a_from or b_from) .. "\31" .. a_code
             elseif a_from then
                 encoded = encoded .. "\31" .. tostring(a_from)
+            end
+            if lookup_paths and not a_code and (a_from or b_from) == 0 and a_to == input_len then
+                bind_lookup(c, item, text)
             end
             fields[#fields + 1] = encoded
             added = added + 1
@@ -850,6 +903,7 @@ local function do_lookup(code, limit)
             end
         end
     end
+    remember_lookup(code, out)
     return out
 end
 
@@ -1041,6 +1095,47 @@ local function make_nova_api(plugin)
                     covered_to = covered_to,
                     pending = has_pending_syllable(c, lid, inp, has_blocks, covered_to),
                 }
+            end)
+        end,
+        capture_keys = plugin.capabilities.navigation and plugin.capabilities.capture_keys and function(ctx, options)
+            if active_hook_name ~= "on_filter" or not ctx or proxy_to_real[ctx] ~= active_ctx then return false end
+            return run_trusted(function()
+                local request = capture.request(options)
+                if request == nil then return false end
+                pending_capture = nil
+                if not request then return true end
+                local state = plugin_navigation(active_ctx)
+                if not state or active_ctx:get_property("nova_learn_off") == "1" then return false end
+                request.plugin, request.input, request.raw = plugin, state.input, state.raw
+                pending_capture = request
+                return true
+            end)
+        end or nil,
+        navigation = function(ctx)
+            return run_trusted(function()
+                if not plugin.capabilities.navigation then return false end
+                local c = ctx and proxy_to_real[ctx]
+                if c == nil or c ~= active_ctx then return nil end
+                return plugin_navigation(c)
+            end)
+        end,
+        move_cursor = function(ctx, position, before)
+            return run_trusted(function()
+                if not plugin.capabilities.navigation then return false end
+                local c = ctx and proxy_to_real[ctx]
+                if active_hook_name ~= "on_key" or c == nil or c ~= active_ctx or pending_navigation then return false end
+                if type(position) ~= "number" or position ~= math.floor(position) then return false end
+                if before ~= nil and type(before) ~= "boolean" then return false end
+                local state = plugin_navigation(c)
+                if not state or position < 0 or position > #state.raw then return false end
+                if before then
+                    local found = false
+                    for _, segment in ipairs(state.segments) do if segment.from == position then found = true break end end
+                    if not found or not state.raw:sub(position + 1, position + 1):match("^[a-zA-Z]$") then return false end
+                end
+                pending_navigation = { ctx = c, input = state.input, raw = state.raw,
+                    position = position, before = before == true }
+                return true
             end)
         end,
         sp_to_zrm = function(pair_or_str, layout_id)
@@ -1347,9 +1442,26 @@ end
 local function call_hook(env, ctx, plugin, hook_name, fn, ...)
     local prev_engine, prev_ctx, prev_env = active_engine, active_ctx, active_env
     active_engine, active_ctx, active_env = env and env.engine or nil, ctx, env
+    local previous_paths = lookup_paths
+    lookup_paths = nil
+    local previous_request, previous_capture = pending_navigation, pending_capture
+    pending_navigation, pending_capture = nil, nil
     local ok, r1, r2 = call_sandboxed(plugin, hook_name, fn, ...)
+    local request, registration = pending_navigation, pending_capture
+    pending_navigation, pending_capture = previous_request, previous_capture
+    lookup_paths = previous_paths
     active_engine, active_ctx, active_env = prev_engine, prev_ctx, prev_env
-    return ok, r1, r2
+    if ok and request and request.ctx == ctx then
+        local nav = navigation_module()
+        local state = plugin_navigation(ctx)
+        if state and state.input == request.input and state.raw == request.raw and
+            nav.move(ctx, request.position, request.before) then
+            r1 = kAccepted
+        else
+            r1 = kRejected
+        end
+    end
+    return ok, r1, r2, registration
 end
 
 local function plugin_id_from_dir(dir)
@@ -1427,6 +1539,7 @@ function M.sync(ctx)
         end
         return false
     end
+    capture.clear(ctx)
     loaded_stamp = stamp
     plugins = {}
     alt_gates = {}
@@ -1512,6 +1625,7 @@ function processor.init(env)
     if ctx and ctx.commit_notifier then
         env.commit_conn = ctx.commit_notifier:connect(function(c)
             M.sync(c)
+            capture.clear(c)
             if c.set_property then
                 c:set_property("nova_idle_ms", "")
                 c:set_property("nova_idle_state", "")
@@ -1530,6 +1644,7 @@ function processor.init(env)
 end
 
 function processor.fini(env)
+    if env.engine and env.engine.context then capture.clear(env.engine.context) end
     if env.commit_conn then
         env.commit_conn:disconnect()
         env.commit_conn = nil
@@ -1570,9 +1685,14 @@ function processor.func(key, env)
     if #plugins == 0 then return kNoop end
 
     local c_proxy = make_ctx_proxy(ctx)
+    local selected = capture.match(ctx, key, loaded_stamp, navigation_module)
     for _, p in ipairs(plugins) do
-        if not p.disabled and plugin_allows_point(p, "key") and type(p.hooks.on_key) == "function" then
+        if not p.disabled and (not p.capabilities.capture_keys or selected == p) and plugin_allows_point(p, "key") and type(p.hooks.on_key) == "function" then
             local ok, res = call_hook(env, ctx, p, "on_key", p.hooks.on_key, key, c_proxy)
+            if selected == p then
+                if not ok then capture.clear(ctx) end
+                return ok and (res == true or res == kAccepted) and kAccepted or kRejected
+            end
             if ok then
                 if res == true or res == kAccepted then
                     return kAccepted
@@ -1730,6 +1850,7 @@ function filter.func(translation, env)
     if not has_filter then
         -- 上游惰性生成树。先取首项，再读属性，不因注释遍历整张候选表。
         local first = true
+        if ctx:get_property("nova_key_capture") ~= "" then capture.clear(ctx) end
         for cand in translation:iter() do
             if first then annotate(ctx, env); first = false end
             yield(cand)
@@ -1753,6 +1874,7 @@ function filter.func(translation, env)
     local raw_tree = ctx.get_property and (ctx:get_property("nova_tree") or "") or ""
     local has_tree = raw_tree ~= "" and raw_tree ~= "\n"
     local orig_top = cands[1]
+    local registrations
     local c_proxy = make_ctx_proxy(ctx)
 
     local function unwrap_cands(list)
@@ -1768,7 +1890,11 @@ function filter.func(translation, env)
         if not p.disabled and plugin_allows_point(p, "filter") and type(p.hooks.on_filter) == "function" then
             local view = {}
             for i = 1, #cands do view[i] = make_cand_proxy(cands[i]) end
-            local ok, res = call_hook(env, ctx, p, "on_filter", p.hooks.on_filter, view, c_proxy)
+            local ok, res, _, registration = call_hook(env, ctx, p, "on_filter", p.hooks.on_filter, view, c_proxy)
+            if ok and registration and type(p.hooks.on_key) == "function" and plugin_allows_point(p, "key") then
+                registrations = registrations or {}
+                registrations[#registrations+1] = registration
+            end
             if ok and type(res) == "table" then
                 local unwrapped = unwrap_cands(res)
                 if has_tree then
@@ -1798,6 +1924,9 @@ function filter.func(translation, env)
     end
 
     annotate(ctx, env)
+    if registrations or (ctx:get_property("nova_key_capture") or "") ~= "" then
+        capture.finish(ctx, registrations, registrations and plugin_navigation(ctx), loaded_stamp)
+    end
     for _, cand in ipairs(cands) do
         emit_candidate(cand, 0, 0)
     end

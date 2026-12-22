@@ -119,6 +119,7 @@ int nova_ui_rime_pin_alternative(void* api, uintptr_t session, int label) {
 }
 
 int nova_ui_rime_move_cursor(void* api, uintptr_t session, int position) {
+  A(api)->set_property(session, "nova_jump_before", "");
   A(api)->set_property(session, "nova_cursor", std::to_string(position).c_str());
   return A(api)->process_key(session, kKeyF20, 0) ? 1 : 0;
 }

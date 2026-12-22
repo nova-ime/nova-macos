@@ -346,7 +346,7 @@ aaaa	工
   - `priority`：`-1000..1000` 的整数，默认 `0`。数值越大越先执行，同级按加载顺序。
   - `hook_point`：只挂这些回调。可以写列表，也可以写逗号分隔的字符串，取值是 `key`/`translate`/`filter`/`commit`/`idle`，带不带 `on_` 前缀都行。
   - `api_version`：`1` 或 `2`，默认 `2`。运行时跳过大于 2 的插件。
-  - `capabilities`：显式声明的能力，有 `clear_composition` 和 `override_empty_tree` 两种。
+  - `capabilities`：显式声明所需能力，支持范围见 `scripts/plugin_schema.json`。
   - `settings`：可视化设置项，见上文。
 - 导入时静态扫描 `hook.lua`：去掉注释和字符串后，只要还引用了 `os.`、`io.`、`package.`、`debug.`、`require(`、`dofile(`、`loadfile(`，就拒绝导入。
 - 插件里不能有 `hook.lua` 以外的 `.lua` 或其他脚本、可执行文件。
@@ -384,6 +384,27 @@ aaaa	工
 - **`nova.tree.add_alts(ctx, block_idx, alts, opts)`：** 给一个词块追加备选，见下面「强制规则」。`opts.max_alts` 是这个块的备选总数上限，会被夹到 1–9，默认 9。`opts.open_overview ~= false` 时，如果当前没有焦点块、也没有别的块在显示备选列，就给目标块加 `o` 标记，让它的备选直接带数字显示。
 - **`nova.tree.clear(ctx)`：** 要声明 `override_empty_tree`，而且只能清空**空**词块树。
 - **`nova.now_ms()`：** 单调时钟的毫秒数，只能用来算时间间隔，不能当墙钟时间戳存进 `nova.storage`。宿主提供单调时钟；没有时，从第一次调用起按秒级精度相对计数。
+
+### 共享光标导航（开发预览，未发布）
+
+macOS 和 Windows 使用同一份 `SharedSupport/lua`。宿主把按键交给引擎，插件决定匹配哪个字母、是否循环和如何排序。坐标转换与实际移动只由共享内核完成，不在宿主另算音节，不允许插件安装键盘钩子。此处的 `navigation` 权限不包含系统快捷键捕获；能收到哪些键仍取决于宿主和前台应用。
+
+- 声明 `capabilities: navigation`。先确认接口存在。`nova.navigation(ctx)` 返回本次组字的快照；无权限或不适合导航时返回假值。不要跨回调缓存快照。
+- `raw` 是转换器保留的拼写，`input` 是引擎编码。`cursor` 和 `segments[i].from/to` 均为 **raw 的零基字节位置**，区间左闭右开。手打隔音符占位置但不属于片段；内部隔音符不占位置。只匹配首字母时，取 `raw:sub(part.from + 1, part.from + 1)`。
+- 片段能对应到一个词块时，`block_from/block_to`（别名 `tree_from/tree_to`）是 **input** 上的词块区间，不是跳转位置。可选的 `uncertain`、`low`、`ratio` 分别对应树的 u、c 标记和词频份额。插件可按这些信息排序；缺失时应允许普通定位。
+- 仅在 `on_key` 调用 `nova.move_cursor(ctx, position, before)`。跳到片段前传 `part.from, true`，片段后传 `part.to, false`，任意字母后传该字母的一基索引和 `false`。每次回调至多接受一个请求；返回真表示已排队，回调失败或组字变化时丢弃。
+- 例如输入 `mian` 时，列表里有「谜案」不改变主路径。明确轮选到「谜案」后，片段变为 `[0,2)`、`[2,4)`；定位到第二段前不改写输入，空格仍确认该词。手打 `mi'an` 时第二段从 3 开始。
+
+验证用 `scripts/test-navigation.lua`、`scripts/test-navigation-hooks.lua` 和 `scripts/test-learning-replay.sh` 的 Q-navigation。引擎回放不能替代两端原生按键实装验收。
+
+### 组字快捷键声明（开发预览，未发布）
+
+只用于已送达输入法的字母事件。两端共用一份 `type: hook` 插件，声明 `capabilities: [navigation, capture_keys]`。不注册全局热键，不使用低层键盘钩子，也不保证拦截系统或前台应用保留的按键。已有插件不声明这个能力时，原来的 `on_key` 行为不变。
+
+- 在 `on_filter` 调用 `nova.capture_keys(ctx, {modifier=4, scope=0, mask=128})`，表示本次组字请求 Ctrl+H。修饰键只能是 4（Ctrl）或 8（Alt / Option）；mask 是 26 位非负整数，低位起依次代表 a 至 z。scope 为 0 时只接收指定字母，1 时请求全部字母。不能要求系统钩子（`hook=true` 返回 false）。
+- 返回 true 表示已暂存。每次过滤须重新声明；传 nil 撤销。回调失败不生效。同一键有多个请求时按插件优先级、同级加载顺序取第一个。输入变更、离开组字、英文模式、禁学或停用后不能再用旧声明。
+- 声明此权限的插件只在命中请求时接收 `on_key`，用 `nova.move_cursor` 请求定位。未命中时不调用该插件；其他插件和原有引擎按键规则仍有效。不要读写宿主内部属性。
+- 离线示例在 `nova-plugins/examples/letter-navigation`。打包一次，用 `NOVA_NAV_PREVIEW` 和 `NOVA_NAV_PREVIEW_SHA256` 指定同一份归档和事先审核的整包摘要，运行 `bash scripts/test-capture-preview.sh` 和 `bash scripts/test-learning-replay.sh`。校验、共享引擎回放和原生实装分别验收。当前市场构建拒绝该能力，两个插件中心均过滤索引中含 `compat.capture_keys` 的条目，不设虚构发布版本。
 
 ### 强制规则（沙盒在代码里拦）
 

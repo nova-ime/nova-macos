@@ -318,7 +318,7 @@ local function build_mixed(env, raw, units)
         end
     end
 
-    -- 单元 i 是完整音节，它的前半段也是一个完整音节，剩下的字母连着后面的单元是英文词（至少 5 个字母）。
+    -- 单元 i 是完整音节，它的前半段也是一个完整音节，剩下的字母连着后面的单元是英文词（至少 4 个字母）。
     -- 返回最长的：前半段的自然码、英文词、英文词止的单元。
     local function split_match(i)
         local u, best = units[i], nil
@@ -328,7 +328,7 @@ local function build_mixed(env, raw, units)
                 local r0 = spans[i].r0 + k
                 for to = #units, i + 1, -1 do
                     local len = spans[to].r1 - r0
-                    if len >= 5 and len <= max_len and (not best or len > #best.word) then
+                    if len >= 4 and len <= max_len and (not best or len > #best.word) then
                         local sub = raw:sub(r0 + 1, spans[to].r1)
                         if words[sub] and not all_clean(units, i + 1, to) then
                             best = { code = pre[1].code, word = sub, to = to }
@@ -591,7 +591,7 @@ local function build_mixed_tree(env, ctx, code, parts, upstream_tree)
             end
             emit_block(p.c0, p.c1, seg_code, p.en, true, alts)
         else
-            local slice = upstream_slice(upstream, p.c0, p.c1)
+            local slice = p.code == code:sub(p.c0 + 1, p.c1) and upstream_slice(upstream, p.c0, p.c1)
             if slice then
                 for _, b in ipairs(slice) do
                     lines[#lines + 1] = b.line

@@ -329,7 +329,7 @@
       "note": "invert 反色（焦点底字对调） / underline 下划线",
       "kind": "choice",
       "choices": ["invert", "underline"],
-      "default": "invert",
+      "default": "underline",
       "since": "1.0.6.3",
       "status": "active"
     },

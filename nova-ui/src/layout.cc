@@ -737,8 +737,8 @@ class Layout {
     }
   }
 
-  // 焦点块里选中了一个字：默认规则是焦点块底/字反色（focus_text 做底，focus 做字），
-  // 主题也可通过 style/selected_char 切为下划线，全部复用焦点块语义色，不增加新颜色。
+  // 焦点块里选中了一个字：可选焦点块底/字反色（focus_text 做底，focus 做字），
+  // 主题的 style/selected_char 默认使用下划线，全部复用焦点块语义色，不增加新颜色。
   void AddSelectedChar(const Column& column, double text_x, const Rect& chip) {
     const std::string& text = column.chip;
     size_t at = 0, end = 0;

@@ -32,9 +32,11 @@ local hotkeys = require("nova_hotkeys")
 local learn = require("nova_learn")
 local policy = require("nova_learn_policy")
 local undo = require("nova_undo")
+local navigation_sessions = require("nova_navigation_session")
+local function navigation_env(ctx) return navigation_sessions.lookup(ctx, "tree") end
 
 -- 全拼简拼的音节是「声母键 + 通配符」两个字符（nVhV），见 nova.schema.yaml 的 abbrev 规则和 nova_quanpin。
-local WILDCARD = "V"
+local syllable = require("nova_syllables")
 
 local SPACE = 0x20
 local RETURN = 0xff0d
@@ -46,12 +48,16 @@ local SEMICOLON = 0x3b
 local REFRESH = 0xffd1
 
 local function clear(ctx)
+    require("nova_capture").clear(ctx)
+    ctx:set_property("nova_jump_before", "")
     ctx:set_property("nova_pins", "")
     ctx:set_property("nova_pins_end", "")
     ctx:set_property("nova_open_from", "")
     ctx:set_property("nova_focus_next", "")
     ctx:set_property("nova_tree", "")
     ctx:set_property("nova_tree_input", "")
+    ctx:set_property("nova_qp_split_codes", "")
+    ctx:set_property("nova_cycle_split_codes", "")
     ctx:set_property("nova_tree_base", "")
     ctx:set_property("nova_tree_base_for", "")
     ctx:set_property("nova_cursor", "")
@@ -111,6 +117,7 @@ end
 -- focused=false 时回到末尾、没有焦点。移动光标时备选回到第一页。
 -- 全拼停在音节中间的拼音光标（nova_qp_caret，见 nova_quanpin）不再作数，由 nova_quanpin 按新光标重算。
 local function set_cursor(ctx, cursor, focused)
+    ctx:set_property("nova_jump_before", "")
     clear_char(ctx)
     ctx:set_property("nova_qp_caret", "")
     if focused == false or (focused == nil and cursor >= #ctx.input) then
@@ -154,6 +161,7 @@ local function shift_range(from, to, at, removed, inserted, aux)
 end
 
 local function shift_properties(ctx, at, removed, inserted, aux, tail_only)
+    ctx:set_property("nova_jump_before", "")
     local delta = inserted - removed
     local pins = {}
     for from, to, rest in (ctx:get_property("nova_pins") or ""):gmatch("(%d+):(%d+):([^\n]*)\n") do
@@ -243,6 +251,7 @@ local learn_commit  -- 定义在 parse_tree 后面
 local function init(env)
     local ctx = env.engine.context
     env.enabled = env.engine.schema.config:get_bool("nova_tree/enabled") or false
+    navigation_sessions.attach(ctx, "tree", env)
     -- 老用户第一次用上 nova_learned 时把 nova_picked.txt 里的词迁过来（只跑一次，见 nova_learn 的 migrate）。
     -- 出错不能影响打字。
     local migrated, err = pcall(function()
@@ -263,10 +272,15 @@ local function init(env)
     end)
     env.update = ctx.update_notifier:connect(function(c)
         if c.input == "" then clear(c) end
+        local before = c:get_property("nova_jump_before") or ""
+        if before ~= "" and before ~= c.input .. "|" .. (c:get_property("nova_cursor") or "") then
+            c:set_property("nova_jump_before", "")
+        end
     end)
 end
 
 local function fini(env)
+    navigation_sessions.release(env.engine.context, "tree", env)
     env.commit:disconnect()
     env.update:disconnect()
 end
@@ -286,6 +300,7 @@ local function parse_tree(tree)
                         typo = head_flags:find("t", 1, true) ~= nil,
                         english = head_flags:find("e", 1, true) ~= nil,
                         overview = fields[1]:find("o", 1, true) ~= nil,
+                        highlight = tonumber(fields[1]:match("h(%d+)")),
                         from = tonumber(fields[2]), to = tonumber(fields[3]),
                         text = before_separator(fields[5]), alts = {} }
         for i = 6, #fields do
@@ -361,6 +376,27 @@ local function merged_without(ctx, from, to)
     return list
 end
 
+-- 只认本次整段全拼备选的实际读音，不从字数猜切法，也不接受插件提供的改码字段。
+local function split_code(ctx, seg, text)
+    local saved = ctx:get_property("nova_qp_split_codes") or ""
+    local cycle_key = (ctx:get_property("nova_cycle") or ""):match("^%d+:(.*)$")
+    if cycle_key and cycle_key == cursor_of(ctx) .. ":" .. ctx.input then
+        saved = ctx:get_property("nova_cycle_split_codes") or ""
+    end
+    if saved == "" or seg._start ~= 0 or seg._end ~= #ctx.input or not ctx:get_option("quanpin") then return nil end
+    local signature = ctx.input .. "\t" .. (ctx:get_property("nova_qp_raw") or "") .. "\n"
+    if saved:sub(1, #signature) ~= signature then return nil end
+    for aux, marked, word in saved:gmatch("\n(%+?)([a-z']+)\t([^\n]+)") do
+        if word == text then
+            local tokens = syllable.tokens(marked)
+            if tokens and #tokens >= 2 and #tokens <= 5 and #tokens == utf8.len(text)
+                and (aux == "+" or #tokens * 2 == #ctx.input or #tokens * 2 == #ctx.input + 2) then
+                return table.concat(tokens), aux == "+"
+            end
+        end
+    end
+end
+
 -- 整段换备选上屏的事件记录（nova_learn_policy 的 alternative）：上屏时的那些（树和边界，不走 ctx:select 时照它学），
 -- 加上整段输入的编码、是不是用户选的（chosen）和整段原来显示的字（replaced_text）。
 local function alternative_event(ctx, seg, text, replaced_text, chosen)
@@ -370,6 +406,9 @@ local function alternative_event(ctx, seg, text, replaced_text, chosen)
     event.code = policy.code_of(input, 0, #input)
     event.chosen = chosen == true
     event.replaced = replaced_text
+    local reading = event.chosen and split_code(ctx, seg, text)
+    -- 两种读音不互相退回。学词的字数检查、禁学、撤销和按 App 记忆仍走原策略。
+    if reading then event.code, event.replaced = reading, nil end
     return event
 end
 
@@ -452,16 +491,7 @@ end
 -- 段内每个音节的起止，和 nova_sentences 的 syllables 同一套切法。
 -- 全拼末尾 1 字节的待定音节不算进来：伸缩、删词、block_chars 在这些块上安全地不生效。
 -- 2 字节的补全猜测是确定的音节，照常参与。
-local function syllable_ranges(input)
-    local ranges, pos = {}, 1
-    while pos <= #input do
-        local token = input:match("^[a-z][a-z][A-Z]?[A-Z]?", pos) or input:match("^[a-z]" .. WILDCARD, pos)
-        if not token then break end
-        ranges[#ranges + 1] = { pos - 1, pos - 1 + #token }
-        pos = pos + #token
-    end
-    return ranges
-end
+local syllable_ranges = syllable.ranges
 
 -- 块里 [from, to) 这几个音节对应的字。
 local function block_chars(input, block, from, to)
@@ -758,6 +788,7 @@ local function cycle(env, seg, blocks, focus, step)
         end
         ctx:set_property("nova_cycle_base", table.concat(base))
         ctx:set_property("nova_cycle_alts", alts)
+        ctx:set_property("nova_cycle_split_codes", ctx:get_property("nova_qp_split_codes") or "")
         ctx:set_property("nova_cycle_orig", string.format("%d:%d:%s:%s", block.from, block.to, block.chosen and "h" or "s", block.text))
         ctx:set_property("nova_cycle_replaced", ctx:get_property("nova_replaced") or "")
         ctx:set_property("nova_cycle_shrunk", ctx:get_property("nova_shrunk") or "")
@@ -992,6 +1023,7 @@ local function delete_list_candidate(env, seg)
     local from = math.max(0, (cand._start or seg._start) - seg._start)
     local to = math.min(#input, (cand._end or seg._end) - seg._start)
     local code = policy.code_of(input, from, to)
+    if from == 0 and to == #input then code = split_code(ctx, seg, cand.text) or code end
     if code == "" then return false end
     local is_nova_mem = cand.type == "nova_learned" or cand.type == "nova_pair"
     if not is_nova_mem and not learn.state.learned(code, cand.text) then return false end
@@ -1053,7 +1085,7 @@ end
 local function pending_letter(input)
     local pos = 1
     while pos <= #input do
-        local token = input:match("^[a-z][a-z][A-Z]?[A-Z]?", pos) or input:match("^[a-z]" .. WILDCARD, pos)
+        local token = syllable.token(input, pos)
         if not token then return input:match("^[a-z]$", pos) end
         pos = pos + #token
     end
@@ -1425,6 +1457,16 @@ local function func(key, env)
             ctx:refresh_non_confirmed_composition()
             return 1
         end
+        -- 换读音的词不能按原音节固定；只在空格确认高亮项时按整段备选上屏。
+        if focused and not has_typo and (ctx:get_property("nova_cycle_split_codes") or "") ~= "" then
+            local blocks, focus = parse_tree(tree)
+            local block = blocks[focus]
+            local alt = block and block.alts[block.highlight]
+            if alt and (alt.from or block.from) == 0 and alt.to == #ctx.input and split_code(ctx, seg, alt.text) then
+                commit_alternative(env, seg, alt.text, nil, true)
+                return 1
+            end
+        end
         -- 空格上屏整句：光标回到末尾，首选本来就覆盖整句。
         if focused then set_cursor(ctx, #ctx.input, false) end
         if has_typo and commit_with_raw_tail(env, seg) then return 1 end
@@ -1474,6 +1516,32 @@ local function func(key, env)
     return 1
 end
 
+-- 只接受与本次光标、输入、备选页和整段读音记录一致的显式轮选。
+local function navigation_reading(ctx, seg, tree)
+    local index, signature = (ctx:get_property("nova_cycle") or ""):match("^(%d+):(.*)$")
+    if not index or index == "0" or signature ~= cursor_of(ctx) .. ":" .. ctx.input then return end
+    local blocks, focus = parse_tree(tree)
+    local block = blocks[focus]
+    local alt = block and block.alts[block.highlight]
+    if not alt or (alt.from or block.from) ~= 0 or alt.to ~= #ctx.input then return end
+    local n = 0
+    for from, to, word in (ctx:get_property("nova_cycle_alts") or ""):gmatch("(%d+):(%d+):([^\n]*)\n") do
+        n = n + 1
+        if n == tonumber(index) then
+            if from ~= "0" or tonumber(to) ~= #ctx.input or word ~= alt.text then return end
+            local code, aux = split_code(ctx, seg, word)
+            if code then return code, aux, index end
+            return
+        end
+    end
+end
+
+local function navigation_enabled(ctx)
+    local env = navigation_env(ctx)
+    return env ~= nil and env.enabled and env.engine.schema.schema_id == "nova"
+end
+
 -- events 只给测试用：从 ctx 和词块树组装学词的事件记录，见 nova_learn_policy 的文件头。
 return { init = init, func = func, fini = fini, replace_input = replace_input, clear_clause = clear_clause, mark_char = mark_char,
+         set_cursor = set_cursor, navigation_enabled = navigation_enabled, navigation_reading = navigation_reading,
          events = { commit = commit_event, alternative = alternative_event, replace = replace_event, delete = delete_event } }

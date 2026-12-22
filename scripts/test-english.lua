@@ -20,7 +20,7 @@ function context:get_property(k) return self.properties[k] end
 function context:set_property(k, v) self.properties[k] = v end
 local seg
 context.composition = { empty = function() return false end, back = function() return seg end }
-local translations = { woys = "我用", vege = "这个", wode = "我的", lldkle = "来到了", mytmkl = "明天开",
+local translations = { ba = "把", fhdk = "放到", vsjm = "中间", hkys = "好用", ge = "个", ve = "这", fh = "放", dk = "到", vs = "中", jm = "间", hk = "好", woys = "我用", vege = "这个", wode = "我的", lldkle = "来到了", mytmkl = "明天开",
                        xxdlma = "写代码", hfhk = "很好", yhhlzlma = "洋还在吗", yh = "洋", hlzl = "还在", ma = "吗",
                        wozlys = "我在用", wozl = "我在", ys = "用" }
 local word_types = { yh = "table", hlzl = "table", ma = "table", woys = "table", vege = "table",
@@ -64,6 +64,7 @@ for _, raw in ipairs { "fnag", "bifnagshuo", "fnagfa", "zhegefnag", "zhegefnagfa
 for _, raw in ipairs { "zuang", "suang", "zhegezuang", "zhegesuang", "zuangsuang", "zuangsuangzuang" } do run(raw, nil, true) end
 for _, raw in ipairs { "python", "wifi", "because", "pyth" } do run(raw, raw) end
 for raw, text in pairs { woyongpythonxiedaima = "我用python写代码", zhegeprompthenhao = "这个prompt很好",
+    banovafangdaozhongjian = "把nova放到中间", zhegenovahaoyong = "这个nova好用",
     wodeiphone = "我的iphone", laidaoletokyo = "来到了tokyo", mingtiankaimeeting = "明天开meeting",
     zhegeqwerty = "这个qwerty", zhegegguf = "这个gguf", woyongvllm = "我用vllm", zhegepytorch = "这个pytorch" } do run(raw, text) end
 run("make", nil, false, "0")

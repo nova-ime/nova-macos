@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-APP="$PWD/build-release/Build/Products/Release/Squirrel.app/Contents"
+APP="${NOVA_APP:-$PWD/build-release/Build/Products/Release/Squirrel.app}/Contents"
 SS="$APP/SharedSupport"
 A="$PWD/.scratch/wanxiang/aux"
 MARKET="$(cd "${NOVA_MARKET_REPO:-../nova-plugins}" && pwd)"

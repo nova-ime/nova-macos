@@ -94,6 +94,13 @@ struct MarketPlugin: Identifiable, Hashable, Decodable {
       return 0
     }
 
+    // 未发布的捕获接口仅供离线联调。索引能力门槛不写进 manifest。
+    if let k = DynamicKey(stringValue: "compat"), c.contains(k) {
+      let compat = try c.nestedContainer(keyedBy: DynamicKey.self, forKey: k)
+      if compat.allKeys.contains(where: { $0.stringValue == "capture_keys" }) {
+        throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "capture_keys preview"))
+      }
+    }
     let decodedID = str(["id"])
     guard !decodedID.isEmpty else {
       throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "MarketPlugin missing id"))
@@ -110,6 +117,9 @@ struct MarketPlugin: Identifiable, Hashable, Decodable {
     self.minNovaVersion = str(["min_nova", "min_nova_version", "minNovaVersion"])
     let key = DynamicKey(stringValue: "compat")!
     self.compat = c.contains(key) ? try c.decode(Compatibility.self, forKey: key) : nil
+    if self.compat?.requires.contains("capture_keys") == true {
+      throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "capture_keys preview"))
+    }
     self.replacedInNova = str(["replaced_in_nova"])
     self.package = str(["package", "path", "file"])
     self.downloadURL = str(["download_url", "downloadURL", "url"])
