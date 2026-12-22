@@ -423,6 +423,9 @@ app_options:
   com.microsoft.edgemac:
     # 規避 https://github.com/rime/squirrel/issues/906
     inline: true
+  company.thebrowser.dia:
+    # Dia 地址栏和新标签页使用全角空格占位时，按空格无法上屏中文。
+    inline: true
   ru.keepcoder.Telegram:
     # 規避 https://github.com/rime/squirrel/issues/475
     inline: true
