@@ -8,7 +8,8 @@ APP="${NOVA_APP:-$PWD/build-release/Build/Products/Release/Squirrel.app}/Content
 SS="$APP/SharedSupport"
 A="$PWD/.scratch/wanxiang/aux"
 MARKET="$(cd "${NOVA_MARKET_REPO:-../nova-plugins}" && pwd)"
-export NOVA_ANNOTATION_DIR="$MARKET/examples/aux-code-hint/"
+export NOVA_ANNOTATION_DIR="$MARKET/plugins/aux-code-hint/"
+test -s "$NOVA_ANNOTATION_DIR/hook.lua"
 export NOVA_PLUGINS_DIR="$MARKET/plugins"
 unset NOVA_ANNOTATION_BUILD NOVA_ANNOTATION_BENCH
 for s in zrm flypy moqi tiger; do

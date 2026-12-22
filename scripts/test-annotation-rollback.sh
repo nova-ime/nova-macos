@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 W=${NOVA_WINDOWS_DIR:-../nova-windows}
-P=${NOVA_PREVIEW_EXAMPLES:-${NOVA_MARKET_REPO:-../nova-plugins}/examples}
+P=${NOVA_PREVIEW_EXAMPLES:-${NOVA_MARKET_REPO:-../nova-plugins}/plugins}
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 export CLANG_MODULE_CACHE_PATH="$T/cache"
