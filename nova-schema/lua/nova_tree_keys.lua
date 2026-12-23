@@ -656,10 +656,19 @@ local function choose(env, seg, blocks, chosen, alt)
                 (block.chosen or block.english) and "h" or "s", block.text)
         end
     end
-    -- 同一个词里在它前面的字原样保留，词从这里拆开；后面的字跟着重新解码。
+    -- 同一个词（或跨块左扩截断的前一块）里在 from 之前的字原样保留，词从这里拆开；后面的字跟着重新解码。
     if alt.from then
-        local before = block_chars(input, chosen, chosen.from, from)
-        if before then pins[#pins + 1] = pin_line(input, chosen.from, from, chosen.chosen and "h" or "s", before) end
+        local owner = chosen
+        if from < chosen.from then
+            for _, block in ipairs(blocks) do
+                if block.from < from and block.to > from then
+                    owner = block
+                    break
+                end
+            end
+        end
+        local before = block_chars(input, owner, owner.from, from)
+        if before then pins[#pins + 1] = pin_line(input, owner.from, from, owner.chosen and "h" or "s", before) end
     end
     ctx:set_property("nova_pins", table.concat(pins))
     ctx:set_property("nova_pins_end", tostring(#input))
@@ -674,7 +683,7 @@ local function choose(env, seg, blocks, chosen, alt)
     -- nova_focus_next 记下下一块的起点（前面带 c 的是要选中那块的首字），nova_sentences 出树时按新树挪光标。
     local cursor, focused = cursor_of(ctx)
     local whole = cursor == seg._start + chosen.to and not char_marked(ctx)
-    if focused and (not whole or alt.to > chosen.to or from == chosen.from) then
+    if focused and (not whole or alt.to > chosen.to or from <= chosen.from or alt.to == #input) then
         if alt.to < #input then
             local next_char = not whole and alt.to < chosen.to
             ctx:set_property("nova_focus_next", (next_char and "c" or "") .. (seg._start + alt.to) .. ":" .. ctx.input)

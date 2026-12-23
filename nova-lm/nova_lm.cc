@@ -5188,7 +5188,14 @@ class NovaLmFilter : public rime::Filter {
       string text = encode(t);
       auto age = last_ages_.find(blk.fields[1] + ":" + blk.fields[2] + ":" + text);
       string &flags = blk.fields[0];
-      flags = flags.substr(0, flags.find('a')) + "a" + std::to_string(age == last_ages_.end() ? 0 : age->second + step);
+      size_t pos = flags.find('a');
+      string suffix;
+      if (pos != string::npos) {
+        size_t end = pos + 1;
+        while (end < flags.size() && flags[end] >= '0' && flags[end] <= '9') end++;
+        suffix = flags.substr(end);
+      }
+      flags = flags.substr(0, pos) + "a" + std::to_string(age == last_ages_.end() ? 0 : age->second + step) + suffix;
       blk.fields[4] = text + "\x1f";
     };
     if (!rr_applied && !bpe_applied) {
@@ -5587,8 +5594,24 @@ class NovaLmFilter : public rime::Filter {
         // word is selected (k) either: digits change that character there, a whole-word entry does not belong first.
         const bool first_page = tail.find('p') == string::npos || tail.find("p1/") != string::npos;
         const string own = split(blk.fields[4], '\x1f')[0];
-        if (orange(blk) && first_page && tail.find('h') == string::npos && tail.find('k') == string::npos && !blk.alt.empty() &&
-            encode(blk.alt) != own) {
+        const bool editable_list = tail.find('h') == string::npos && tail.find('k') == string::npos;
+        if (editable_list && blk.a <= blk.b && blk.b <= given.size()) {
+          const string prev = encode(given.substr(blk.a, blk.b - blk.a));
+          if (!prev.empty() && prev != own) {
+            blk.fields.erase(
+                std::remove_if(blk.fields.begin() + 5, blk.fields.end(),
+                               [&](const string &f) { return split(f, '\x1f')[0] == own; }),
+                blk.fields.end());
+            if (first_page) {
+              bool has_prev = false;
+              for (size_t k = 5; k < blk.fields.size() && !has_prev; k++)
+                has_prev = split(blk.fields[k], '\x1f')[0] == prev;
+              if (!has_prev)
+                blk.fields.insert(blk.fields.begin() + 5, prev + "\x1f\x1f" + blk.fields[2] + "\x1f" + blk.fields[1]);
+            }
+          }
+        }
+        if (orange(blk) && first_page && editable_list && !blk.alt.empty() && encode(blk.alt) != own) {
           const string alt = encode(blk.alt);
           bool listed = false;
           for (size_t k = 5; k < blk.fields.size() && !listed; k++) listed = split(blk.fields[k], '\x1f')[0] == alt;

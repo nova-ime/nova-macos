@@ -431,8 +431,8 @@ local function layout_of(ctx)
 end
 
 -- 别家双拼的一串键切成单元：每两个键一个音节，末尾单独一个键是没打完的音节。
--- 非法双拼键对不能借用自然码的读音。只在声、韵键含义唯一且命中已开启
--- 的模糊规则时纠回合法音节（小鹤 db = din → ding）。换表后重新推导。
+-- 非法双拼键对不能借用自然码的读音。按当前布局反推声、韵键（只用有声母音节），
+-- 在已开启的模糊规则下唯一命中合法音节时纠回（如小鹤 db = din → ding，微软 dn → ding）。换表后重新推导。
 local sp_finals = setmetatable({}, { __mode = "k" })
 local function sp_syllable(layout, pair, fuzzy)
     if #pair ~= 2 then return end
@@ -443,26 +443,34 @@ local function sp_syllable(layout, pair, fuzzy)
     local finals = sp_finals[sp]
     if not finals then
         finals = {}
+        local seen = {}
         for keys, syllable in pairs(sp) do
             local initial, final = split_syllable(syllable)
             if initial ~= "" then
                 local k = keys:sub(2)
-                if finals[k] == nil then finals[k] = final
-                elseif finals[k] ~= final then finals[k] = false end
+                local list = finals[k]
+                if not list then list = {}; finals[k] = list; seen[k] = {} end
+                if not seen[k][final] then
+                    seen[k][final] = true
+                    list[#list + 1] = final
+                end
             end
         end
         sp_finals[sp] = finals
     end
-    local final = finals[pair:sub(2)]
-    if not final then return end
+    local flist = finals[pair:sub(2)]
+    if not flist then return end
     local initial = ({ v = "zh", i = "ch", u = "sh" })[ini] or ini
-    local slot = T.fuzzy_typo[initial .. final]
-    if not slot then return end
     local target
-    for _, rule in pairs(slot) do
-        if groups_enabled(rule.groups, fuzzy) and T.sp_key[layout][rule.target] then
-            if target and target ~= rule.target then return end
-            target = rule.target
+    for _, final in ipairs(flist) do
+        local slot = T.fuzzy_typo[initial .. final]
+        if slot then
+            for _, rule in pairs(slot) do
+                if groups_enabled(rule.groups, fuzzy) and T.sp_key[layout][rule.target] then
+                    if target and target ~= rule.target then return end
+                    target = rule.target
+                end
+            end
         end
     end
     return target

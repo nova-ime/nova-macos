@@ -1631,8 +1631,8 @@ local function all_alternatives(env, tokens, offsets, block, cursor_syllable, wh
     local same_limit = nil
     if length > 1 then same_limit = PAGE_LIMIT end
     local same_len = span_words(env, table.concat(tokens, "", block.first, block.last), length, same_limit)
-    -- #62：聚焦长词时允许从块内音节起选到块尾。只加到翻页备选，
-    -- 复用已有 from/to 局部固定逻辑，保留所选范围之前的文字。
+    -- #62：聚焦长词时允许从块内音节起选到块尾，并支持向块左扩 1–2 个音节到块尾。
+    -- 仅加到焦点块翻页备选，绝不进入未聚焦解码 / nova_lm，复用已有 from/to 局部固定逻辑。
     if length >= 3 and not block.aux_words and utf8.len(block.text) == length then
         local first = whole and block.first + 1 or cursor_syllable
         if first and first > block.first and first < block.last then
@@ -1641,8 +1641,28 @@ local function all_alternatives(env, tokens, offsets, block, cursor_syllable, wh
                 if #result >= PAGE_LIMIT - WHOLE_CHAR_RESERVE then break end
                 local key = table.concat(tokens, "", k, block.last)
                 if key:match("^[a-z]+$") and #key == (block.last - k + 1) * 2 then
-                    more(block.last, offsets[k], span_words(env, key, block.last - k + 1, MAX_ALTS),
-                         PAGE_LIMIT - WHOLE_CHAR_RESERVE)
+                    local cur_suffix = char_sub(block.text, k - block.first + 1, length)
+                    local list = {}
+                    for _, text in ipairs(span_words(env, key, block.last - k + 1, MAX_ALTS)) do
+                        if text ~= cur_suffix then list[#list + 1] = text end
+                    end
+                    more(block.last, offsets[k], list, PAGE_LIMIT - WHOLE_CHAR_RESERVE)
+                end
+            end
+        end
+    end
+    if whole and not block.aux_words and block.first > 1 then
+        local left_added = 0
+        for k = block.first - 1, math.max(1, block.first - 2), -1 do
+            if left_added >= 2 or #result >= PAGE_LIMIT - WHOLE_CHAR_RESERVE then break end
+            local span = block.last - k + 1
+            if span <= MAX_BLOCK_SYLLABLES then
+                local key = table.concat(tokens, "", k, block.last)
+                if key:match("^[a-z]+$") and #key == span * 2 then
+                    local before_n = #result
+                    more(block.last, offsets[k], span_words(env, key, span, 2 - left_added),
+                         math.min(PAGE_LIMIT - WHOLE_CHAR_RESERVE, #result + (2 - left_added)))
+                    left_added = left_added + (#result - before_n)
                 end
             end
         end
