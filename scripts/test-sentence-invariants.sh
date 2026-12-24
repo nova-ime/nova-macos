@@ -493,6 +493,7 @@ int main(int argc, char** argv) {
   }
 
 #include "scripts/issues-beta10.inc"
+#include "scripts/component-lookup.inc"
   api->destroy_session(sid);
   api->finalize();
   if (failures > 0) {
