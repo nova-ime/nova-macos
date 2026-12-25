@@ -32,6 +32,9 @@ int main(int, char** v) {
   int bad = 0;
   const std::vector<std::pair<std::string, std::string>> cases{
       {"dzPE", "兜"}, {"dzBE", "兜"}, {"ytAD", "戉"}, {"ytGV", "戉"},
+      // 现行拆法和以前随包的拆法都能打
+      {"gjWX", "感"}, {"gjXX", "感"}, {"muAN", "木"}, {"muUN", "木"}, {"njAG", "南"}, {"njUG", "南"}, {"nnPA", "鸟"}, {"nnWD", "鸟"},
+      {"yjAH", "燕"}, {"yjNH", "燕"}, {"ulAN", "爽"}, {"wwAD", "威"}, {"xmAD", "咸"}, {"vuGG", "竹"}, {"jbAV", "今"},
       {"niRX", "你"}, {"dz`pe", "兜"}, {"hcNZ", "好"}, {"xkKP", "形"}, {"mkOO", "明"}, {"xtXZ", "学"}, {"glDI", "广"}};
   for (const auto& [in, want] : cases) {
     a->clear_composition(s);

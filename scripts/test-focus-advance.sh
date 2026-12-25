@@ -316,6 +316,7 @@ int main(int argc, char** argv) {
     type9("wogithub"); key(0xff09); stays("single_char_block_stays", "2", 't');
     api->set_option(sid, "english", True);
     type9("github"); key(0xff09); stays("english_block_stays", "6", 'e');
+    type9("githubhfhk"); key(0xff09); stays("english_then_typo_stays", "10", 't');  // 解不出中文：整串原样字母一块
     api->set_option(sid, "english", False);
     // 橙色块：选中整词时列表里有模型的改法；选中一个字时不插整词到第一项。
     type9("erqxyjujqmdrlxhevsyhdrlxzlhlyiihfayu");

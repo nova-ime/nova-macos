@@ -3973,9 +3973,11 @@ class NovaLmFilter : public rime::Filter {
     // penalties, pinned syllables stay as typed), so multi-syllable tokens and lexicon words can also be reached
     // through fuzzy pinyin. Capped at kBpeFuzzySpanCodes, cheapest first. Before, only single-syllable tokens got
     // fuzzy spellings, so with fuzzy-mandarin a word typed suru (输入) or zijp (直接) could not be found as a token or
-    // lexicon word. Nova-1 Large on 209 real 小鹤 + fuzzy-mandarin sentences: 170 -> 190 right (21 fixed, 1 broken);
-    // the same sentences typed exactly: 190 -> 190, unchanged; per-key time unchanged (p50 about 35 ms).
-    auto span_codes = [&](size_t i, size_t L) {
+    // lexicon word. `known`: the table the caller looks up; when the typed codes are in it, fuzzy spellings cost
+    // kBpeFuzzyKnownPenalty more, so 基金 typed exactly does not turn into 寂静. Nova-1 Large, nova-eval sentences:
+    // typed with fuzzy readings 39 -> 44 of 59 right (6 fixed, 1 broken); typed exactly with fuzzy on 343 -> 343 of 440
+    // (1 fixed, 1 broken; without the extra penalty 1 fixed, 3 broken).
+    auto span_codes = [&](size_t i, size_t L, const auto &known) {
       vector<std::pair<string, float>> out;
       out.emplace_back(zrm.substr(2 * i, 2 * L), 0.f);
       if (alts.empty() || L > kBpeFuzzySpanSyllables) return out;
@@ -3996,9 +3998,10 @@ class NovaLmFilter : public rime::Filter {
         cur.swap(next);
       }
       std::sort(cur.begin(), cur.end(), [](const auto &a, const auto &b) { return a.second < b.second; });
+      const float extra = known.count(out[0].first) ? kBpeFuzzyKnownPenalty : 0.f;
       for (const auto &c : cur) {
         if (out.size() >= kBpeFuzzySpanCodes) break;
-        if (c.second > 0.f) out.push_back(c);
+        if (c.second > 0.f) out.emplace_back(c.first, c.second + extra);
       }
       return out;
     };
@@ -4079,7 +4082,7 @@ class NovaLmFilter : public rime::Filter {
           } else {
             if (zrm.size() < 2 * (i + L)) continue;
             auto &dst = dp[i + L];
-            for (const auto &[code, pen] : span_codes(i, L)) {
+            for (const auto &[code, pen] : span_codes(i, L, m.zrm_to_toks)) {
               auto it = m.zrm_to_toks.find(code);
               if (it == m.zrm_to_toks.end()) continue;
               for (size_t hi = 0; hi < src_vec.size(); ++hi) {
@@ -4102,7 +4105,7 @@ class NovaLmFilter : public rime::Filter {
         std::unordered_set<int> prot_tids;
         if (zrm.size() == 2 * n_syl) {
           for (size_t L = 2; L <= 4 && i + L <= n_syl; ++L) {
-            for (const auto &[code, pen] : span_codes(i, L)) {
+            for (const auto &[code, pen] : span_codes(i, L, m.zrm_to_lex_jumps)) {
               auto it_lj = m.zrm_to_lex_jumps.find(code);
               if (it_lj == m.zrm_to_lex_jumps.end()) continue;
               for (const auto &lj : it_lj->second) {
@@ -4221,7 +4224,7 @@ class NovaLmFilter : public rime::Filter {
           for (size_t i = 0; i < n_syl; ++i) {
             for (size_t L = 2; L <= 4 && i + L <= n_syl; ++L) {
               u32string cur = base.substr(i, L);
-              for (const auto &[code, pen] : span_codes(i, L)) {
+              for (const auto &[code, pen] : span_codes(i, L, m.code_lex)) {
                 auto it = m.code_lex.find(code);
                 if (it == m.code_lex.end()) continue;
                 for (const auto &[lp, w] : it->second) {
@@ -5850,6 +5853,7 @@ class NovaLmFilter : public rime::Filter {
   static constexpr size_t kDeWindow = 3;  // a `de` syllable is open while it is one of the last three
   static constexpr size_t kDeJudgeSentences = 16;  // leading candidates that get 的/地/得 variants, see the header
   static constexpr size_t kBpeFuzzySpanSyllables = 4;  // longest span whose fuzzy spellings run_bpe_v3 looks up
+  static constexpr float kBpeFuzzyKnownPenalty = 2.f;  // extra cost of a fuzzy span whose typed codes are known, see run_bpe_v3
   static constexpr size_t kBpeFuzzySpanCodes = 16;     // fuzzy spellings tried per span, cheapest first
   vector<int> context_;
   int tail_ = -1, beam_from_ = 0, beam_eff_ = 0, beam_resets_ = 0;

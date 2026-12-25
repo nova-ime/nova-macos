@@ -13,7 +13,7 @@
 #       做同样的事，两边的输出必须逐字节一致；自然码的输出必须和 wx2nova.py 生成的词库正文一致。
 #
 #   python3 -I aux_tables.py fix <nova_aux_<方案>.txt> <aux_fixes/<方案>.tsv> <输出>
-#       按更正表改上游写错的辅助码（字\t正确的码）。正确的码放在最前，原来的码留着：用惯了的人照样打得出来。
+#       按更正表改上游写错或漏写的辅助码（字\t正确的码，几个时用逗号隔开）。更正表的码在前，原来的码留着：用惯了的人照样打得出来。
 #       更正表里的字上游没有、或者上游已经改对了，都报错停下，免得更正表过时了没人知道。
 #
 # 生成规则和 wx2nova.py 一样：一个词里有字带几个辅助码时展开成多条，每个词最多 4 条；
@@ -93,18 +93,18 @@ def fix_aux(src, fixes, out):
         line = line.rstrip("\n")
         if line and not line.startswith("#"):
             ch, _, code = line.partition("\t")
-            if not re.fullmatch("[a-z]{2}", code) or ch in todo:
+            if not re.fullmatch("[a-z]{2}(,[a-z]{2})*", code) or ch in todo:
                 raise SystemExit(f"更正表这一行不对：{line}")
-            todo[ch] = code
+            todo[ch] = code.split(",")
     count = len(todo)
     with out.open("w", encoding="utf-8") as f:
         for line in src.open(encoding="utf-8"):
             ch, _, codes = line.rstrip("\n").partition("\t")
             if ch in todo:
                 right, old = todo.pop(ch), codes.split(",")
-                if old[0] == right:
-                    raise SystemExit(f"{ch} 上游已经是 {right}，从更正表里删掉")
-                codes = ",".join([right] + [c for c in old if c != right])
+                if old[:len(right)] == right:
+                    raise SystemExit(f"{ch} 上游已经是 {codes}，从更正表里删掉")
+                codes = ",".join(right + [c for c in old if c not in right])
             f.write(f"{ch}\t{codes}\n")
     if todo:
         raise SystemExit(f"码表里没有这些字：{''.join(todo)}")
