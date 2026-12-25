@@ -1095,10 +1095,18 @@ learned_order = function(env, tokens, first, last)
             else
                 -- 在当前 App 里手动选过的再加一点分（nova_learned_apps，有上限），没选过时是 0。
                 -- 若该词只在别的 App 用过（或来自词库插件）且在当前 App 从未选过，则钳制在原首选后（不跨 App 抢第 1）。
+                -- 若当前 App 和别的 App 都在用它，其他 App 的次数压成有界对数先验（≤0.8），避免他 App 的线性高次数碾压本 App 常用词。
                 local clamped = learned_app_clamped(env.learned_app, code, entry.text)
+                local app_picks = learned_apps.picks(env.learned_app, code, entry.text)
                 local app_bonus = learned_apps.bonus(env.learned_app, code, entry.text)
+                local global_picks = entry.picks or 1
+                local eff_picks = global_picks
+                if app_picks > 0 and learned_apps.used_elsewhere(env.learned_app, code, entry.text) then
+                    local other_picks = math.max(global_picks - app_picks, 0)
+                    eff_picks = app_picks + math.min(math.log(1 + other_picks) * 0.35, 0.8)
+                end
                 active[#active + 1] = { text = entry.text,
-                                        score = lexicon_score(entry.text) + (entry.picks or 1) + app_bonus,
+                                        score = lexicon_score(entry.text) + eff_picks + app_bonus,
                                         clamped = clamped }
             end
         end

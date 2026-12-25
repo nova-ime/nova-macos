@@ -331,6 +331,12 @@ local function test_positions()
     local tree_z = sentences._build_tree(env, { "ub", "dk" }, { _start = 0, _end = 4 }, Candidate("sentence", 0, 4, "收到"), 4, false)
     local head_z = (tree_z:match("^([^\t]*)") or ""):match("^(.-)a%d+") or ""
     check(tree_z:find("\t收到", 1, true) ~= nil and head_z:find("w", 1, true) == nil, "E 新 App Z 里不跨 App 抢首选、不带 w：" .. tree_z)
+    -- 跨 App 防碾压：即使首道在 X 里累计选了 20 次、在 Y 里仅偶选 1 次，守道在 Y 里选到 3 次仍能反超首道。
+    for _ = 1, 17 do learned.put("ubdk", "首道"); apps.put(X, "ubdk", "首道") end
+    learned.put("ubdk", "首道"); apps.put(Y, "ubdk", "首道")
+    learned.put("ubdk", "守道"); apps.put(Y, "ubdk", "守道")
+    eq(words(Y), "守道,首道,收到,受到,瘦到", "E 跨 App 防碾压：X 的 20 次不压垮 Y 里选 3 次的守道")
+    eq(words(X), "首道,收到,守道,受到,瘦到", "E 跨 App 防碾压：X 里仍是首道第 1")
     remove(L)
     remove(A)
 end
