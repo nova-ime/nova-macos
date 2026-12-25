@@ -129,4 +129,28 @@ check(codes("suang", { ["s-sh"] = true }) == T.code.shuang, "suang + s-sh → sh
 check(codes("yunsuang", {}) == codes("yunsuang", { ["c-ch"] = true }), "不相干的一对不改 yunsuang 的切分")
 check(codes("yunsuang", { ["uan-uang"] = true }) == T.code.yun .. "|" .. T.code.suan, "yunsuang + uan-uang → yun|suan")
 
+-- #63：小鹤非法键对只在对应模糊音打开时恢复；合法键对绝不改读。
+assert(require("nova_layout").load("flypy", "test", "plugins/flypy/"))
+local function fly(raw, groups, mixed)
+    local units = q._tokenize(raw, "", false, "flypy", groups, false, true, false, mixed, function() return true end)
+    local result = {}
+    for _, unit in ipairs(units) do result[#result + 1] = unit.code end
+    return table.concat(result)
+end
+local nasal = { ["in-ing"] = true }
+for _, mixed in ipairs({false, true}) do
+    check(fly("db", nasal, mixed) == T.code.ding, "db: din → ding")
+    check(fly("vidb", nasal, mixed) == T.code.zhi .. T.code.ding, "vidb: 指定")
+    check(fly("dk", nasal, mixed) == T.code.ding, "dk: ding")
+    check(fly("dz", nasal, mixed) == T.code.dou, "dz: dou")
+    check(fly("qb", nasal, mixed) == T.code.qin, "qb: qin")
+end
+-- 模糊音关着时非法键对是打错键：编码两个字母宽、自然码里也不成立（原样的 db 在自然码里是 dou），解码停在这里标橙。
+for _, groups in ipairs({ false, { ["n-l"] = true } }) do
+    local code = fly("db", groups or nil)
+    check(#code == 2 and not T.inv[code], "db: off → " .. code)
+    check(fly("wodbvege", groups or nil) == T.code.wo .. code .. T.code.zhe .. T.code.ge, "db: 后面的配对不错位")
+end
+check(fly("dbA", nasal) == fly("dbA", nil), "db: aux")
+
 print(string.format("PASS %d built-in fuzzy checks", n))

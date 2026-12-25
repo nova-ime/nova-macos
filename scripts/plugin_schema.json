@@ -17,7 +17,10 @@
     "settings"
   ],
   "allowed_capabilities": [
+    "candidate_annotation",
     "clear_composition",
+    "navigation",
+    "capture_keys",
     "override_empty_tree",
     "toggle_mode",
     "transform_text"

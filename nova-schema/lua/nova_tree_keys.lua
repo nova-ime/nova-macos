@@ -124,7 +124,14 @@ local function set_cursor(ctx, cursor, focused)
     if focused == false or (focused == nil and cursor >= #ctx.input) then
         ctx:set_property("nova_cursor", "")
     else
-        ctx:set_property("nova_cursor", tostring(math.min(math.max(0, cursor), #ctx.input)))
+        local at = math.min(math.max(0, cursor), #ctx.input)
+        ctx:set_property("nova_cursor", tostring(at))
+        -- 双拼句子里夹着英文词时，后面的中文可能错开一位，块末尾落在引擎的两键配对中间：记下拼音光标，
+        -- 不让 nova_quanpin 退到这一对的开头。双拼的键和编码一样长时位置相同。
+        if #(ctx:get_property("nova_qp_raw") or "") == #ctx.input and not ctx:get_option("quanpin")
+            and ("\n" .. (ctx:get_property("nova_tree") or "")):find("\n%d[^a\t]*e") then
+            ctx:set_property("nova_qp_caret", at .. ":" .. at)
+        end
     end
     ctx:set_property("nova_alt_page", "")
 end
@@ -302,7 +309,7 @@ local function parse_tree(tree)
                         english = head_flags:find("e", 1, true) ~= nil,
                         overview = fields[1]:find("o", 1, true) ~= nil,
                         highlight = tonumber(fields[1]:match("h(%d+)")),
-                        from = tonumber(fields[2]), to = tonumber(fields[3]),
+                        from = tonumber(fields[2]), to = tonumber(fields[3]), key = fields[4],
                         text = before_separator(fields[5]), alts = {} }
         for i = 6, #fields do
             local text, _, to, from, code = fields[i]:match("^([^\31]*)\31([^\31]*)\31(%d+)\31?(%d*)\31?(%l*)")
@@ -313,6 +320,15 @@ local function parse_tree(tree)
         if fields[1]:find("f", 1, true) then focus = #blocks end
     end
     return blocks, focus
+end
+
+-- 树里有英文块、这一块的编码又和输入里的对不上：英文词后面错开一位、重新配对过的中文（nova_english）。
+local function after_english(input, blocks, block)
+    if block.english or block.key == input:sub(block.from + 1, block.to) then return false end
+    for _, other in ipairs(blocks) do
+        if other.english and other.to <= block.from then return true end
+    end
+    return false
 end
 
 local block_marks  -- 定义在 block_chars 后面
@@ -335,13 +351,16 @@ local function commit_event(ctx, text)
     local input = ctx.input:sub(seg._start + 1, seg._end)
     event.input = input
     local marks = block_marks(ctx, input)
-    for _, block in ipairs((parse_tree(ctx:get_property("nova_tree") or ""))) do
+    local tree = parse_tree(ctx:get_property("nova_tree") or "")
+    for _, block in ipairs(tree) do
         -- 空格上屏时先退掉了末尾的字母（半个音节、打错键的尾巴），树上落到这一段外面的块不算。
         if block.to <= #input then
             local kept, replaced = marks(block)
+            -- 双拼里奇数个字母的英文词后面，中文按错开一位的键重新配对（nova_english），和输入里的编码对不上：不学。
+            local shifted = after_english(input, tree, block)
             event.blocks[#event.blocks + 1] = { code = policy.code_of(input, block.from, block.to), text = block.text,
                                                 from = block.from, to = block.to,
-                                                chosen = block.chosen, aux = block.aux, typo = block.typo,
+                                                chosen = block.chosen, aux = block.aux, typo = block.typo or shifted,
                                                 kept = kept, replaced = replaced }
         end
     end
@@ -657,10 +676,19 @@ local function choose(env, seg, blocks, chosen, alt)
                 (block.chosen or block.english) and "h" or "s", block.text)
         end
     end
-    -- 同一个词里在它前面的字原样保留，词从这里拆开；后面的字跟着重新解码。
+    -- 同一个词（或跨块左扩截断的前一块）里在 from 之前的字原样保留，词从这里拆开；后面的字跟着重新解码。
     if alt.from then
-        local before = block_chars(input, chosen, chosen.from, from)
-        if before then pins[#pins + 1] = pin_line(input, chosen.from, from, chosen.chosen and "h" or "s", before) end
+        local owner = chosen
+        if from < chosen.from then
+            for _, block in ipairs(blocks) do
+                if block.from < from and block.to > from then
+                    owner = block
+                    break
+                end
+            end
+        end
+        local before = block_chars(input, owner, owner.from, from)
+        if before then pins[#pins + 1] = pin_line(input, owner.from, from, owner.chosen and "h" or "s", before) end
     end
     ctx:set_property("nova_pins", table.concat(pins))
     ctx:set_property("nova_pins_end", tostring(#input))
@@ -675,11 +703,21 @@ local function choose(env, seg, blocks, chosen, alt)
     -- nova_focus_next 记下下一块的起点（前面带 c 的是要选中那块的首字），nova_sentences 出树时按新树挪光标。
     local cursor, focused = cursor_of(ctx)
     local whole = cursor == seg._start + chosen.to and not char_marked(ctx)
-    if focused and (not whole or alt.to > chosen.to or from == chosen.from) then
+    if focused and (not whole or alt.to > chosen.to or from <= chosen.from or alt.to == #input) then
         if alt.to < #input then
             local next_char = not whole and alt.to < chosen.to
             ctx:set_property("nova_focus_next", (next_char and "c" or "") .. (seg._start + alt.to) .. ":" .. ctx.input)
             set_cursor(ctx, seg._start + alt.to + 1, true)
+            -- 双拼里奇数个字母的英文词后面，中文错开一位（nova_english），nova_sentences 的树里没有这些块：
+            -- 直接放到这块或下一块的末尾，不然停在音节中间，接着打的字母会插错地方。
+            if after_english(input, blocks, chosen) or (chosen.from % 2 == 1 and not ctx:get_option("quanpin")) then
+                local stop = chosen.to
+                for _, block in ipairs(blocks) do
+                    if alt.to >= chosen.to and block.from == alt.to then stop = block.to end
+                end
+                ctx:set_property("nova_focus_next", "")
+                set_cursor(ctx, seg._start + stop, true)
+            end
         else
             set_cursor(ctx, #ctx.input, false)
         end
@@ -1145,9 +1183,16 @@ local function commit_with_raw_tail(env, seg)
     local top = seg.menu:get_candidate_at(0)
     if not top or top._end >= seg._end then return false end
     local tail, text = ctx.input:sub(top._end + 1), top.text
+    -- 全拼、别家双拼的输入是换算过的编码，上屏用户打的字母；没有对照时原样用编码。
+    local shown, at, i = tail, nil, 0
+    for v in (ctx:get_property("nova_qp_map") or ""):gmatch("%d+") do
+        if i == top._end then at = tonumber(v) end
+        i = i + 1
+    end
+    if at and i == #ctx.input + 1 then shown = (ctx:get_property("nova_qp_raw") or ""):sub(at + 1) end
     ctx:pop_input(#tail)
     commit_alternative(env, ctx.composition:back(), text)
-    env.engine:commit_text(tail)
+    env.engine:commit_text(shown)
     return true
 end
 

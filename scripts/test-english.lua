@@ -20,7 +20,7 @@ function context:get_property(k) return self.properties[k] end
 function context:set_property(k, v) self.properties[k] = v end
 local seg
 context.composition = { empty = function() return false end, back = function() return seg end }
-local translations = { woys = "我用", vege = "这个", wode = "我的", lldkle = "来到了", mytmkl = "明天开",
+local translations = { ba = "把", fhdk = "放到", vsjm = "中间", hkys = "好用", ge = "个", ve = "这", fh = "放", dk = "到", vs = "中", jm = "间", hk = "好", woys = "我用", vege = "这个", wode = "我的", lldkle = "来到了", mytmkl = "明天开",
                        xxdlma = "写代码", hfhk = "很好", yhhlzlma = "洋还在吗", yh = "洋", hlzl = "还在", ma = "吗",
                        wozlys = "我在用", wozl = "我在", ys = "用" }
 local word_types = { yh = "table", hlzl = "table", ma = "table", woys = "table", vege = "table",
@@ -64,6 +64,7 @@ for _, raw in ipairs { "fnag", "bifnagshuo", "fnagfa", "zhegefnag", "zhegefnagfa
 for _, raw in ipairs { "zuang", "suang", "zhegezuang", "zhegesuang", "zuangsuang", "zuangsuangzuang" } do run(raw, nil, true) end
 for _, raw in ipairs { "python", "wifi", "because", "pyth" } do run(raw, raw) end
 for raw, text in pairs { woyongpythonxiedaima = "我用python写代码", zhegeprompthenhao = "这个prompt很好",
+    banovafangdaozhongjian = "把nova放到中间", zhegenovahaoyong = "这个nova好用",
     wodeiphone = "我的iphone", laidaoletokyo = "来到了tokyo", mingtiankaimeeting = "明天开meeting",
     zhegeqwerty = "这个qwerty", zhegegguf = "这个gguf", woyongvllm = "我用vllm", zhegepytorch = "这个pytorch" } do run(raw, text) end
 run("make", nil, false, "0")
@@ -228,6 +229,24 @@ do
                "flypy legal-sp go mounted in tree overview")
     end
 
+    -- 句中英文：小鹤 woysgithub、vegeapihfhc（api 后面错开一位）；打错键撞上生僻三字母词（dee）不当英文。
+    do
+        local cands, tree = run_sp("flypy", "woysgithub", "woysgithuc", "0a0\t0\t4\twoys\t我用\31\n0tua0\t4\t10\tgithuc\tgithub\31")
+        assert(cands[1].text == "我用github", "flypy woysgithub: " .. cands[1].text)
+        assert(tree:find("0ea0\t4\t10\t", 1, true), "github is an english block: " .. tree)
+        cands = run_sp("flypy", "vegeapihfhc", "vegeapihfhy", "0a0\t0\t4\tvege\t这个\31\n0tua0\t4\t11\tapihfhy\tapihfhc\31")
+        assert(cands[1].text == "这个api很好", "flypy vegeapihfhc: " .. cands[1].text)
+        cands = run_sp("flypy", "vegedeehk", "vegedeehk", "0a0\t0\t9\tvegedeehk\t中文首选\31")
+        assert(cands[1].text == "中文首选", "flypy dee is not english")
+        -- 切得通的双拼首选不动，英文写法第 2：这个 | 拿土 | 热。
+        cands = run_sp("flypy", "vegenature", "vegenature",
+            "0a0\t0\t4\tvege\t这个\31\n0a0\t4\t8\tnatu\t拿土\31\n0a0\t8\t10\tre\t热\31")
+        assert(cands[1].text == "中文首选" and cands[2].text == "这个nature", "flypy vegenature #2: " .. tostring(cands[2] and cands[2].text))
+        -- 只占一块、4 个字母的多半是真中文（错的）：不给。
+        cands = run_sp("flypy", "vegecode", "vegecode", "0a0\t0\t4\tvege\t这个\31\n0a0\t4\t8\tcode\t错的\31")
+        assert(not cands[2], "flypy vegecode has no #2")
+    end
+
     -- 小鹤双拼多块树已有 o 块（第 2 块）：英文挂到已有 o 块，保持单列
     do
         local tree = "0a0\t0\t2\tma\t吗\31\n0oa0\t2\t4\tke\t可\31\t克\31\0314"
@@ -255,4 +274,33 @@ do
     end
 end
 
+-- 句末只是英文词头（hoo ← hood）、又能纠成常用音节（hao）：中文第 1，带英文的写法第 2，前面的字和首选一样；
+-- 整个英文词、单独打的词头、不能纠的词头照旧。
+do
+    context.options = { quanpin = true, english = true }
+    local function menu(raw, top, tree)
+        local units, code = q._tokenize(raw, "", false, "quanpin"), ""
+        for _, u in ipairs(units) do code = code .. u.code end
+        context.input = code
+        seg = { _start = 0, _end = #code, has_tag = function(_, tag) return tag == "abc" end }
+        context.properties = { nova_qp_raw = raw, nova_tree = tree(#code, code) }
+        local out = {}
+        yield = function(c) out[#out + 1] = c.text end
+        -- 和 Rime 一样，第二次 iter() 接着往下走，不从头再来。
+        local next_cand = stream({ Candidate("sentence", 0, #code, top), Candidate("sentence", 0, #code, "别的") }):iter()
+        english.func({ iter = function() return next_cand end }, env)
+        n = n + 1
+        return out, context.properties.nova_tree
+    end
+    local function one(top) return function(len, code) return table.concat({ "0oa0", "0", tostring(len), code, top .. "\31" }, "\t") end end
+    for raw, tail in pairs({ henhoo = "hoo", henhoa = "hoa" }) do
+        local out, tree = menu(raw, "狠好", one("狠好"))
+        assert(out[1] == "狠好" and out[2] == "狠" .. tail and out[3] == "别的", raw .. ": " .. table.concat(out, "|"))
+        assert(tree:find("狠好\31\t狠" .. tail, 1, true), raw .. ": " .. tree)
+    end
+    for raw, want in pairs({ henhook = "hook", henhood = "hood" }) do
+        local out = menu(raw, "中文", one("中文"))
+        assert(out[1]:sub(-#want) == want, raw .. ": " .. out[1])
+    end
+end
 print("PASS " .. n .. " English routing/tree regression cases")

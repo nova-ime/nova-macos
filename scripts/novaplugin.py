@@ -58,7 +58,7 @@ TYPE_MANIFEST_KEYS = {
     "punct": set(),
     "font": {"families"},
 }
-ALLOWED_CAPABILITIES = {"clear_composition", "override_empty_tree", "toggle_mode", "transform_text"}
+ALLOWED_CAPABILITIES = {"candidate_annotation", "clear_composition", "override_empty_tree", "navigation", "capture_keys", "toggle_mode", "transform_text"}
 ALLOWED_HOOK_POINTS = {
     "key", "translate", "filter", "commit", "idle",
     "on_key", "on_translate", "on_filter", "on_commit", "on_idle",
@@ -1356,6 +1356,8 @@ def check(files, manifest_text, syllables=None, base=None, folder_name=None):
                 errors.append("capabilities 应为列表或逗号分隔字符串")
             else:
                 items = caps if isinstance(caps, list) else [ascii_trim(x) for x in str(caps).split(",") if ascii_trim(x)]
+                if "capture_keys" in items and "navigation" not in items:
+                    errors.append("capture_keys 必须同时声明 navigation")
                 for item in items:
                     if item not in ALLOWED_CAPABILITIES:
                         errors.append(f"capabilities 含有未知能力：{item}")

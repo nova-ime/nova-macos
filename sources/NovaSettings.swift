@@ -360,6 +360,7 @@ enum NovaOptions {
             ("nova_phrases_mode", phrasesMode),
             ("nova_lm_input_style", inputStyle),
             ("nova_lm_auto_fix", String(autoFixChars)),
+            ("nova_aux_scheme", NovaAux.scheme),
             ("nova_plugins_gen", String(NovaPluginStore.generation))]
   }
 }

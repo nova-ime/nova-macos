@@ -400,6 +400,10 @@ NovaUIContentHandle* nova_ui_assemble(const NovaUIAssembleInput* in) {
     }
   }
   v.alt_label_start = alt_start;
+  if (!tree.empty() && in->prop_annotations) {
+    h->annotations = in->prop_annotations;
+    v.annotations = h->annotations.c_str();
+  }
   return h;
 }
 

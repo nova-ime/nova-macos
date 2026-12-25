@@ -1173,6 +1173,105 @@ do
     ctx.get_option = nil
 end
 
+do
+    local dir = tmp_root .. "/labels/"
+    mkdir(dir)
+    local reads = 0
+    ReverseLookup = function(name)
+        assert(name == "nova_wx")
+        return {lookup=function(_, text)
+            reads = reads + 1
+            return text == "妮" and "ni;nb" or "ni;nx ni;aa"
+        end}
+    end
+    write_file(dir.."hook.lua", [[
+        return { on_annotate = function(items)
+            assert(not nova.tree and not nova.storage and not nova.commit_text and not nova.set_output)
+            assert(#items == 2 and not nova.aux_code("unknown"))
+            local a, b = items[1].id, items[2].id
+            items[1].text = "改"
+            assert(not nova.aux_code(b))
+            return {[a]={label=nova.aux_code(a)}, [b]={label="bad\nline"}, fake={label="ignore"}}
+        end }
+    ]])
+    local tree = "0o\t0\t2\tni\t你\t妮\31\t泥\t你好"
+    local function run(raw, t)
+        ctx.input = raw
+        ctx:set_property("nova_tree", t)
+        local top = Candidate("word", 0, 2, "你")
+        yield = function(c) check(c == top, "annotation preserves candidate") end
+        hooks.filter.func(stream({top}), env)
+        check(ctx:get_property("nova_tree") == t, "annotation preserves tree")
+        return ctx:get_property("nova_annotations") or ""
+    end
+    ctx:set_property("nova_hooks", dir)
+    check(run("ni", tree) == "" and reads == 0, "no capability")
+    write_file(dir.."manifest.yaml", "capabilities: [candidate_annotation]\nhook_point: [filter]\n")
+    ctx:set_property("nova_plugins_gen", "annotate")
+    check(run("ni", tree) == "1:1:dim:12:nb", "only valid labels")
+    check(run("niA", tree) == "" and run("ni", "0x"..tree) == "" and run("ni", "0t"..tree) == "", "protected input")
+    ctx:set_property("nova_hooks", "")
+    check(run("ni", tree) == "" and reads == 2, "disabled skips lookup")
+    write_file(dir.."hook.lua", [[
+        local previous
+        return {on_annotate=function(items)
+            if previous then assert(not nova.aux_code(previous)) end
+            previous = items[1].id
+            return {[previous]={label=nova.aux_code(previous), size=10, color="primary"}}
+        end}
+    ]])
+    ctx:set_property("nova_hooks", dir)
+    ctx:set_property("nova_cursor", "2")
+    check(run("ni", tree) == "1:1:primary:10:nb", "re-enabled")
+    local page = "0f\t0\t2\tni\t你\t泥"
+    check(run("ni", page) == "", "same input, different page clears label")
+    ctx:set_property("nova_aux_scheme", "fixture-b")
+    ReverseLookup = function() return {lookup=function() return "ni;zz" end} end
+    check(run("ni", page) == "1:1:primary:10:zz", "scheme change reopens dictionary")
+    check(ctx:get_property("nova_annotation_source") == "ni\n2\nannotate\nfixture-b\n"..page, "snapshot matches focus and scheme")
+    ReverseLookup = nil
+end
+
+-- 旁路查词记录仅在本回调里有效，不相信插件复制、修改或跨回调保存的条目。
+do
+    local dir = tmp_root .. "/graph_proof/"
+    mkdir(dir)
+    write_file(dir .. "hook.lua", [[
+        local saved
+        return {on_filter = function(cands, c)
+            local item = nova.lookup("niREhk", 1)[1]
+            local previous = saved
+            saved = nova.lookup("niREhk", 1)[1]
+            if previous then
+                nova.tree.add_alts(c, 1, {previous})
+            else
+                item.text = "伪造"
+                nova.tree.add_alts(c, 1, {item, {text = "你好"}})
+            end
+            return cands
+        end}
+    ]])
+    ctx.get_option = function(_, k) return k == "quanpin" end
+    ctx.input = "nirehk"
+    ctx:set_property("nova_hooks", dir)
+    ctx:set_property("nova_plugins_gen", "graph_proof")
+    ctx:set_property("nova_qp_raw", "nirehao")
+    ctx:set_property("nova_qp_split_codes", "")
+    local old_segment, old_set = Segment, Set
+    Segment, Set = function() return {} end, function(v) return v end
+    env.nova_lookup_tr = { query = function() return stream({Candidate("phrase", 0, 6, "你好")}) end }
+    yield = function() end
+    for i = 1, 2 do
+        ctx:set_property("nova_tree", "0\t0\t6\tnirehk\t你热好")
+        hooks.filter.func(stream({Candidate("phrase", 0, 6, "你热好")}), env)
+        local tree = ctx:get_property("nova_tree")
+        check(tree:find("你好", 1, true) and (i == 2 or tree:find("伪造", 1, true)), "hook ran: " .. tree .. " " .. (errors[#errors] or ""))
+        check(ctx:get_property("nova_qp_split_codes") == "", "no forged or stale graph reading")
+    end
+    Segment, Set = old_segment, old_set
+    env.nova_lookup_tr = nil
+end
+
 hooks.processor.fini(env)
 os.execute('rm -rf "' .. tmp_root .. '"')
 

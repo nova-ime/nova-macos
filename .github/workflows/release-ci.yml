@@ -3,6 +3,7 @@ on:
   push:
     tags:
       - '*'
+      - '!v1.0.6.3-beta.8' # Native packages already verified; publish manually.
     branches:
       - master
   workflow_dispatch:

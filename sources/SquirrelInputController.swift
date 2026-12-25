@@ -279,7 +279,16 @@ final class SquirrelInputController: IMKInputController {
           }
           let tAfterSurr = perfOn ? CFAbsoluteTimeGetCurrent() : 0
           let rimeModifiers = SquirrelKeycode.osxModifiersToRime(modifiers: modifiers)
-          handled = processKey(rimeKeycode, modifiers: rimeModifiers)
+          // 仅归一化本会话声明的 Ctrl/Option 字母；按键是否处理仍由引擎决定。
+          var engineKey = rimeKeycode
+          if wasComposing, rimeModifiers == kControlMask.rawValue || rimeModifiers == kAltMask.rawValue,
+             !rimeAPI.get_option(session, "ascii_mode"),
+             let letter = event.characters(byApplyingModifiers: [])?.first?.asciiValue,
+             (97...122).contains(letter),
+             rimeProperty("nova_key_capture")?.contains(":\(rimeModifiers)\(UnicodeScalar(letter)):") == true {
+            engineKey = UInt32(letter)
+          }
+          handled = processKey(engineKey, modifiers: rimeModifiers)
           let tAfterRime = perfOn ? CFAbsoluteTimeGetCurrent() : 0
           if !wasComposing && !handled {
             needsSurroundingSync = true

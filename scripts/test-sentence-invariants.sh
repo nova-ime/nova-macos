@@ -10,7 +10,7 @@
 # 不碰 ~/Library/NovaSquirrel 或系统输入法，使用独立临时目录并在退出时清理。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="$ROOT/build-release/Build/Products/Release/Squirrel.app"
+APP="${NOVA_APP:-$ROOT/build-release/Build/Products/Release/Squirrel.app}"
 FW="$APP/Contents/Frameworks"
 SS="$APP/Contents/SharedSupport"
 PLUGINS_REPO="${NOVA_PLUGINS_DIR:-$ROOT/../nova-plugins/plugins}"
@@ -34,7 +34,16 @@ for item in "$SS"/*; do
   fi
 done
 
+if [ -n "${NOVA_ANNOTATION_BUILD:-}" ]; then
+  mkdir -p "$TMP/user/build"
+  cp "$NOVA_ANNOTATION_BUILD"/*.bin "$TMP/user/build/"
+fi
 cat > "$TMP/test.cc" << 'EOF'
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
+#include <algorithm>
+#include <map>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -155,6 +164,35 @@ int main(int argc, char** argv) {
   api->clear_composition(sid);
 
   Runner r{api, sid};
+#include "scripts/annotation-replay.inc"
+#include "scripts/navigation-replay.inc"
+  if (const char* plugin = getenv("NOVA_ANNOTATION_EXAMPLE")) {
+    r.setup("zrm", "");
+    auto first = r.type_and_get_cand0("ni");
+    auto tree = r.get_tree();
+    r.setup("zrm", plugin);
+    expect_eq("annotation_top", r.type_and_get_cand0("ni"), first);
+    expect_eq("annotation_tree", r.get_tree(), tree);
+    char notes[1024] = {};
+    api->get_property(sid, "nova_annotations", notes, sizeof(notes));
+    char source[16384] = {};
+    api->get_property(sid, "nova_annotation_source", source, sizeof(source));
+    expect_eq("annotation_source", source, "ni\n\n2\n\n" + tree);
+    expect_eq("annotation_zrm", std::string(notes).substr(0,12), "1:1:dim:12:u");
+    expect_eq("annotation_visible", *notes ? "yes" : "no", "yes");
+    r.setup("zrm", plugin);
+    expect_eq("annotation_filters_niU", r.type_and_get_cand0("niU"), "尼");
+    notes[0] = 0;
+    api->get_property(sid, "nova_annotations", notes, sizeof(notes));
+    expect_eq("annotation_suppressed_in_aux", notes, "");
+    r.setup("zrm", plugin);
+    expect_eq("annotation_reenabled", r.type_and_get_cand0("ni"), first);
+    r.setup("zrm", "");
+    expect_eq("annotation_disabled", r.type_and_get_cand0("ni"), first);
+    notes[0] = 0;
+    api->get_property(sid, "nova_annotations", notes, sizeof(notes));
+    expect_eq("annotation_cleared", notes, "");
+  }
 
   // 1. Tail real-word protection: 「你」+ zluo must stay 「再说」 (not the out-of-lexicon 「在说」).
   r.setup("zrm", "");
@@ -454,6 +492,8 @@ int main(int argc, char** argv) {
     api->set_property(sid, "nova_fuzzy", "");
   }
 
+#include "scripts/issues-beta10.inc"
+#include "scripts/component-lookup.inc"
   api->destroy_session(sid);
   api->finalize();
   if (failures > 0) {
@@ -472,7 +512,7 @@ clang++ -std=c++17 -O2 "$TMP/test.cc" \
 
 HOOKS=""
 if [ -d "$PLUGINS_REPO" ]; then
-  for id in idle-reveal abbrev-memory sp-jianpin sp-typo-adjacent sp-typo-swap last-word-alts mode-switch; do
+  for id in idle-reveal abbrev-memory sp-jianpin sp-typo-adjacent sp-typo-swap last-word-alts mode-switch english-complete; do
     if [ -f "$PLUGINS_REPO/$id/hook.lua" ]; then
       HOOKS+="$PLUGINS_REPO/$id/"$'\n'
     fi

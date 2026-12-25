@@ -2,7 +2,7 @@ id: aux-flypy
 type: aux
 name: 小鹤形码
 label: 小鹤
-version: 1.0.0
+version: 1.0.1
 author: amzxyz（万象拼音）
 license: CC-BY-4.0
 homepage: https://github.com/amzxyz/rime-wanxiang

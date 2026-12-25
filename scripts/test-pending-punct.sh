@@ -165,6 +165,23 @@ int main(int argc, char** argv) {
   expect("ascii_commits_prefix", commits, "你好，");
   expect("ascii_prefix_cleared", prop("nova_pending_prefix"), "");
 
+  // Windows #61: 英文标点与英文输入模式是两个不同的开关。
+  reset(dir.c_str(), "ascii-pending");
+  api->set_option(sid, "ascii_punct", True);
+  keys("nihk,");
+  expect("ascii_comma_pending", prop("nova_pending_prefix"), "你好,");
+  expect("ascii_comma_uncommitted", commits, "");
+  key(0xff08);
+  expect("ascii_undo", input(), "nihk");
+  keys(",nihk.");
+  expect("ascii_period_pending", prop("nova_pending_prefix"), "你好,你好.");
+  key(0x20);
+  expect("ascii_once", commits, "你好,你好.");
+  reset("", "ascii-off");
+  api->set_option(sid, "ascii_punct", True);
+  keys("nihk,");
+  expect("ascii_off_no_prefix", prop("nova_pending_prefix"), "");
+
   api->destroy_session(sid); api->finalize();
   if (failures) { std::printf("FAILED %d\n", failures); return 1; }
   std::printf("ALL pending punctuation checks PASSED\n");

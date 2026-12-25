@@ -184,7 +184,9 @@ struct Tier {
 };
 
 struct AltCell {
-  std::string label, text, share;
+  std::string label, text, share, annotation;
+  NovaUIColor annotation_color = NOVA_COLOR_DIM;
+  double annotation_size = 12;
   bool has_share;
   double label_width, text_width, width;
 };
@@ -619,6 +621,29 @@ class Layout {
     return column;
   }
 
+  void Annotate(Column& column, const std::string& notes, double limit) const {
+    for (size_t i = 0; i < column.cells.size(); ++i) {
+      auto& cell = column.cells[i];
+      const auto key = "\n" + std::to_string(column.index + 1) + ":" + std::to_string(i + 1) + ":";
+      auto pos = notes.find(key);
+      if (pos == std::string::npos) continue;
+      pos += key.size();
+      const auto row = notes.substr(pos, notes.find('\n', pos) - pos);
+      const auto a = row.find(':'), b = row.find(':', a + 1);
+      int size = 0;
+      if (a == std::string::npos || b == std::string::npos ||
+          !nova::ParseInt(row.substr(a + 1, b - a - 1), &size) || size < 8 || size > 20) continue;
+      const auto text = row.substr(b + 1);
+      if (text.empty() || text.size() > 64) continue;
+      const double extra = 3 + std::ceil(WidthAt(text, NOVA_FONT_LABEL, size));
+      if (cell.width + extra + kAltIndent > limit || size > s_.AltHeight()) continue;
+      cell.annotation = text;
+      cell.annotation_size = size;
+      if (row.substr(0, a) == "primary") cell.annotation_color = NOVA_COLOR_PRIMARY;
+      cell.width += extra;
+    }
+  }
+
   // 词块只按自身宽度排在一条连线上，放不下时另起一排。
   void AddTree(const NovaUIContent& content, double max_width) {
     const double limit = max_width - s_.edge * 2;
@@ -632,6 +657,7 @@ class Layout {
       const NovaUIBlock& block = content.blocks[index];
       const bool shows = has_focus ? block.focused : block.overview;
       Column column = Measure(block, index, has_focus ? start : label, shows);
+      if (shows && content.annotations) Annotate(column, std::string("\n") + content.annotations, limit);
       if (shows && !has_focus) label += block.alt_count;
       if (tiers.empty() || tier_width + column.chip_width > limit) {
         tiers.emplace_back();
@@ -711,8 +737,8 @@ class Layout {
     }
   }
 
-  // 焦点块里选中了一个字：默认规则是焦点块底/字反色（focus_text 做底，focus 做字），
-  // 主题也可通过 style/selected_char 切为下划线，全部复用焦点块语义色，不增加新颜色。
+  // 焦点块里选中了一个字：可选焦点块底/字反色（focus_text 做底，focus 做字），
+  // 主题的 style/selected_char 默认使用下划线，全部复用焦点块语义色，不增加新颜色。
   void AddSelectedChar(const Column& column, double text_x, const Rect& chip) {
     const std::string& text = column.chip;
     size_t at = 0, end = 0;
@@ -778,6 +804,9 @@ class Layout {
       AddRun(cell.label, NOVA_FONT_LABEL, NOVA_COLOR_DIM, cursor, line);
       cursor += std::ceil(cell.label_width) + kLabelGap;
       AddRun(cell.text, NOVA_FONT_BODY, NOVA_COLOR_PRIMARY, cursor, line);
+      if (!cell.annotation.empty())
+        AddRunAt(cell.annotation, NOVA_FONT_LABEL, cell.annotation_size, cell.annotation_color,
+                 cursor + std::ceil(cell.text_width) + 3, BaselineAt(rect, cell.annotation_size));
       if (cell.has_share) {
         const Rect share_rect = tier.R(cell_x, distance + s_.AltHeight(), width, s_.ShareHeight());
         candidates_bounds_.Add(share_rect);

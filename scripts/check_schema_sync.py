@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify plugin_schema.json stays 100% synchronized with Python, Swift, C++, and CLI."""
 import argparse
+import os
 import json
 import re
 import sys
@@ -12,7 +13,7 @@ SWIFT_PATH = ROOT / "sources/NovaPlugins.swift"
 CLI_PATH = ROOT / "scripts/nova_plugin_cli.py"
 CPP_PATH = ROOT.parent / "nova-windows/include/NovaPlugins.h"
 MACOS_PY_PATH = ROOT / "scripts/novaplugin.py"
-PLUGINS_PY_PATH = ROOT.parent / "nova-plugins/scripts/novaplugin.py"
+PLUGINS_PY_PATH = Path(os.environ.get("NOVA_MARKET_REPO", ROOT.parent / "nova-plugins")) / "scripts/novaplugin.py"
 DEFAULT_REQUIRED_MANIFEST_KEYS = [
     "id",
     "type",

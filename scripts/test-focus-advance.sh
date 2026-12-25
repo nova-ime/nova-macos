@@ -313,9 +313,11 @@ int main(int argc, char** argv) {
     type9("womfyshgithubdek"); shift_tab9();
     { Block f = focus_of(tree()); expect((tag + "shift_tab_skips_typo_tail").c_str(), f.from == 4 && f.to == 8 && prop("nova_cursor") == "8", dump(tree())); }
     key(0xff09); stays("typo_block_stays", "16", 't');
+    api->set_option(sid, "english", False);
     type9("wogithub"); key(0xff09); stays("single_char_block_stays", "2", 't');
     api->set_option(sid, "english", True);
-    type9("githubhfhk"); stays("english_block_stays", "", 'e');
+    type9("github"); key(0xff09); stays("english_block_stays", "6", 'e');
+    type9("hfhkgithub"); key(0xff09); key(0xff09); stays("english_after_chinese_stays", "10", 'e');  // 很好github：Tab 走到英文块
     api->set_option(sid, "english", False);
     // 橙色块：选中整词时列表里有模型的改法；选中一个字时不插整词到第一项。
     type9("erqxyjujqmdrlxhevsyhdrlxzlhlyiihfayu");

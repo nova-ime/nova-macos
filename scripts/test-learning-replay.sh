@@ -8,6 +8,7 @@
 #      选满 4 次（0 + 4 > 3.26）守道升第 1 位；
 #   D. 辅助码筛学到的词：李克（like）学到后，liMke（李的辅助码对得上）出、liLke / likeD 对不上不出；
 #   E. 上屏后紧跟退格作废：学到的词撤掉、候选回到原样；隔了别的键不作废；
+#   Q. 全拼整音和拆音共用拆音词的学习记录；连打时只放备选，不抢整音的首选。
 #   F. 关掉用户词库：用户目录里不生成 nova.userdb、编好的 schema 里 enable_user_dict 是 false；自定义短语（nova_phrases.txt）
 #      照常排第 1 位；词库插件的词照常出；同一串编码空格上屏 5 次，候选前几项逐字相同、什么都不学。
 #   S. 换掉学过的词：学到过的「立刻」是常用词，换成「李克」上屏：李克一次就学到，立刻标成被退回（1.0.6 起常用词不再例外）；
@@ -204,6 +205,7 @@ static void keys(const std::string& seq) {
       if (name == "space") press(0x20);
       else if (name == "bs") press(0xff08);
       else if (name == "tab") press(0xff09);
+      else if (name == "down") press(0xff54);
       else if (name == "esc") press(0xff1b);
       else if (name == "home") press(0xff50);
       else if (name == "end") press(0xff57);
@@ -297,6 +299,32 @@ int main(int argc, char** argv) {
       api->set_property(sid, "nova_lm_reset", "1");
       take_commit();
       last_commit.clear();
+    } else if (cmd == "quanpin") {
+      api->set_option(sid, "zrm", False);
+      api->set_option(sid, "quanpin", True);
+      api->set_property(sid, "nova_layout", "quanpin");
+    } else if (cmd == "capture") {
+      api->set_property(sid, "nova_hooks", getenv("NOVA_NAV_PREVIEW_DIR"));
+      api->set_property(sid, "nova_plugins_gen", "preview");
+    } else if (cmd == "mask") {
+      auto keys = prop("nova_key_capture");
+      check(p[0], keys == (p.size() > 1 ? p[1] : ""), "mask=" + keys);
+    } else if (cmd == "navigation") {
+      api->set_property(sid, "nova_hooks", getenv("NOVA_NAV_FIXTURE"));
+      api->set_property(sid, "nova_plugins_gen", "navigation");
+    } else if (cmd == "jump") {
+      press(p[1][0], p[0] == "before" || p[0] == "ctrl" ? 4 : p[0] == "after" ? 8 : 5);
+      auto caret = prop("nova_qp_caret");
+      check(p[2], caret == p[3] && (prop("nova_jump_before").empty() == (p[0] != "before")),
+            "caret=" + caret + " " + state());
+    } else if (cmd == "graph") {
+      api->set_property(sid, "nova_hooks", getenv("NOVA_GRAPH_FIXTURE"));
+      api->set_property(sid, "nova_plugins_gen", "graph");
+    } else if (cmd == "boundaries") {  // boundaries <名字> <分隔音节> <引擎输入>
+      const char* input = api->get_input(sid);
+      std::string compact = input ? input : "";
+      auto marked = prop("nova_qp_syllables");
+      check(p[0], marked == p[1] && compact == p[2], marked + " / " + compact);
     } else if (cmd == "keys") {
       keys(arg);
     } else if (cmd == "show") {
@@ -393,6 +421,356 @@ run_case() {
   printf '%s\n' "$out" | grep -E '^(PASS|FAIL|SHOW|DONE)' || true
   printf '%s\n' "$out" | grep -q '^DONE ' || { echo "FAIL [$name]: 回放进程没跑完"; FAILED=1; }
 }
+
+# 同一份共享导航桥，不依赖任一宿主的系统拦键。只向已在组字的引擎投递按键。
+export NOVA_NAV_FIXTURE="$TMP/nav-probe/"
+mkdir -p "$NOVA_NAV_FIXTURE"
+cat > "$NOVA_NAV_FIXTURE/manifest.yaml" <<'EOF'
+id: nav-probe
+name: Navigation
+type: hook
+version: 1.0.0
+author: Test
+license: MIT
+capabilities: navigation
+files:
+  hook.lua: 0000000000000000000000000000000000000000000000000000000000000000
+EOF
+cat > "$NOVA_NAV_FIXTURE/hook.lua" <<'EOF'
+return { on_key = function(key, ctx)
+    local mask = key.modifier
+    if mask ~= 4 and mask ~= 8 and mask ~= 5 then return end
+    local state = nova.navigation(ctx)
+    if not state then return end
+    local letter = string.char(key.keycode)
+    if mask == 5 then
+        local pos = state.raw:lower():find(letter, 1, true)
+        return pos and nova.move_cursor(ctx, pos, false)
+    end
+    for _, part in ipairs(state.segments) do
+        if state.raw:sub(part.from+1, part.from+1):lower() == letter then
+            return nova.move_cursor(ctx, mask == 4 and part.from or part.to, mask == 4)
+        end
+    end
+end }
+EOF
+run_case Q-navigation "$TMP/user-nav" << 'EOF'
+reset
+quanpin
+navigation
+keys nihao
+jump before h before 2:2
+jump after h after 5:4
+jump any a inside 4:3
+reset
+keys mi'an
+jump before a separated 3:2
+reset
+keys mian{tab}{down}{down}{down}
+jump before a split 2:1
+boundaries no_rewrite mm mm
+keys {space}
+commit selected 谜案
+file_has reading nova_learned.txt mian\t谜案\t
+EOF
+
+# 可选离线预览：先对照审核的整包摘要，再在临时目录校验和加载同一份包。
+if [ -n "${NOVA_NAV_PREVIEW:-}" ]; then
+  export NOVA_NAV_PREVIEW_DIR="$TMP/letter-navigation/"
+  python3 -I -B "$ROOT/scripts/check-capture-archive.py" "$TMP"
+  python3 -I -B "$ROOT/scripts/novaplugin.py" check "$NOVA_NAV_PREVIEW_DIR"
+  run_case capture "$TMP/user-nav-default" << 'EOF'
+reset
+quanpin
+capture
+keys nihao
+mask ctrl :4h:4n:
+jump before h ctrl_before 2:2
+reset
+keys mian
+mask single :4m:
+keys {tab}{down}{down}{down}
+mask split :4a:4m:
+jump before a chosen 2:1
+keys {space}
+commit confirm 谜案
+mask cleared
+reset
+keys niREhao
+mask uppercase
+reset
+keys ni`rehao
+mask grave
+reset
+keys nihaoni
+jump before n first 0:0
+jump before n second 5:4
+jump before n wraps 0:0
+reset
+set nova_learn_off 1
+keys nihao
+mask private
+reset
+set nova_learn_off 0
+keys nihao
+mask resumed :4h:4n:
+set nova_hooks
+set nova_plugins_gen disabled
+keys a
+mask disabled
+EOF
+  printf 'modifier\talt\nmode\tafter\n' > "$TMP/user-nav-default/nova_psettings_letter-navigation.tsv"
+  run_case capture-alt "$TMP/user-nav-default" << 'EOF'
+reset
+quanpin
+capture
+keys nihao
+mask alt :8h:8n:
+jump after h alt_after 5:4
+EOF
+  printf 'mode\tany\n' > "$TMP/user-nav-default/nova_psettings_letter-navigation.tsv"
+  run_case capture-any "$TMP/user-nav-default" << 'EOF'
+reset
+quanpin
+capture
+keys nihao
+jump ctrl a any_letter 4:3
+EOF
+fi
+
+export NOVA_GRAPH_FIXTURE="$TMP/qp-graph/"
+mkdir -p "$NOVA_GRAPH_FIXTURE"
+cat > "$NOVA_GRAPH_FIXTURE/manifest.yaml" <<'EOF'
+id: qp-graph
+name: Graph
+type: hook
+version: 1.0.0
+author: Test
+license: MIT
+files:
+  hook.lua: 0000000000000000000000000000000000000000000000000000000000000000
+EOF
+{
+  echo 'local graph = (function()'
+  cat "$LUA_DIR/nova_qp_graph.lua"
+  echo 'end)()'
+  echo 'local codes = {'
+  awk -F '\t' '$1=="s" { print "[\"" $2 "\"]=\"" $3 "\"," }' "$ROOT/nova-schema/nova_quanpin.txt"
+  echo '}'
+  cat "$ROOT/scripts/fixtures/qp-graph/hook.lua"
+} > "$NOVA_GRAPH_FIXTURE/hook.lua"
+run_case Q-graph "$TMP/user-graph" << 'EOF'
+reset
+quanpin
+keys nire'hao
+top baseline 你热好
+lacks off 你好
+reset
+keys niREhao
+snap upper
+reset
+keys ni`rehao
+snap grave
+reset
+keys nihao
+snap plain
+reset
+keys xianshi
+snap normal_split
+reset
+graph
+keys nihao
+same no_noise plain
+reset
+keys xianshi
+same split_safe normal_split
+reset
+keys niREhao
+same upper_safe upper
+reset
+keys ni`rehao
+same grave_safe grave
+reset
+keys nire'hao
+top keep_top 你热好
+boundaries unchanged ni're'hk nirehk
+has lower 你好
+reset
+keys nirehao{bs}o
+top keep_bare 你热好
+has bare 你好
+keys 1
+commit choose 你好
+file_has learned nova_learned.txt nihk\t你好\t
+file_lacks wrong nova_learned.txt nirehk\t
+reset
+keys ni're'hao
+lacks forced 你好
+EOF
+run_case Q-graph-restart "$TMP/user-graph" << 'EOF'
+reset
+quanpin
+keys nihao
+has standard 你好
+file_has retained nova_learned.txt nihk\t你好\t
+EOF
+run_case Q-graph-undo "$TMP/user-graph-undo" << 'EOF'
+reset
+quanpin
+graph
+file_snap empty nova_learned.txt
+keys nirehao{tab}7
+commit focus 你好
+file_has focus_reading nova_learned.txt nihk\t你好\t
+keys {bs}
+file_same undo empty nova_learned.txt
+EOF
+run_case Q-resegment "$TMP/user-resegment" << 'EOF'
+reset
+quanpin
+keys fangan
+top original 方案
+keys 1
+commit changed 反感
+file_has normalized nova_learned.txt fjgj\t反感\t
+file_lacks wrong_code nova_learned.txt fhan\t反感\t
+reset
+keys fangan
+top retained 方案
+second recalled 反感
+reset
+keys fang'an
+lacks forced 反感
+EOF
+run_case Q-graph-private "$TMP/user-graph-private" << 'EOF'
+reset
+quanpin
+graph
+set nova_learn_off 1
+file_snap empty nova_learned.txt
+keys nire'hao1
+commit private 你好
+file_same no_learning empty nova_learned.txt
+EOF
+
+# Q. 数字键按面板实际编号选。mi'an 的「米安」和辅助码选出的「糜按」都不在 mian 原来的两条拆音备选里。
+run_case Q "$TMP/user-q" << 'EOF'
+reset
+quanpin
+keys niREhao
+boundaries upper nire'hk niREhk
+snap upper
+reset
+keys ni`rehao
+boundaries lower nire'hk niREhk
+same same_aux upper
+reset
+keys ni`r'hao
+boundaries one_aux nir'hk niRhk
+reset
+keys ni're'hao
+boundaries three ni're'hk nirehk
+reset
+keys mi'an
+boundaries two mi'an mian
+reset
+keys mian
+boundaries one mm mm
+top intact 面
+has split 谜案
+keys 4
+commit picked 迷案
+line_match split_code nova_learned.txt ^mian\t迷案\t[0-9]+\t0$
+reset
+keys mian
+top same_top 面
+second recalled 迷案
+keys 1
+commit picked_again 迷案
+line_match twice nova_learned.txt ^mian\t迷案\t[0-9]+\t0\t2$
+reset
+keys bian{tab}3
+commit focus_pick 彼岸
+file_has focus_code nova_learned.txt bian\t彼岸\t
+reset
+keys guai3
+commit gu_ai 骨癌
+file_has gu_ai_code nova_learned.txt guai\t骨癌\t
+reset
+keys xianshi3
+commit xi_an_shi 西安市
+file_has multi_code nova_learned.txt xianui\t西安市\t
+EOF
+run_case Q-restart "$TMP/user-q" << 'EOF'
+reset
+quanpin
+keys mian
+top restart_top 面
+second restart_alt 迷案
+reset
+keys mi'an
+has separated 迷案
+reset
+keys bian
+top bian_top 变
+second bi_an 彼岸
+reset
+keys guai
+top guai_top 怪
+second gu_ai 骨癌
+reset
+keys xianshi
+second xi_an_shi 西安市
+EOF
+run_case Q-manual "$TMP/user-q-manual" << 'EOF'
+reset
+quanpin
+file_snap empty nova_learned.txt
+keys mian{space}
+commit default 面
+file_same default_not_learned empty nova_learned.txt
+reset
+keys mi'an1
+commit separator 米安
+reset
+keys mian
+top after_separator 面
+second from_separator 米安
+reset
+keys mi`m'an{space}
+commit aux 糜按
+reset
+keys mian
+top after_aux 面
+second from_aux 糜按
+reset
+keys mianM
+lacks aux_filter 糜按
+lacks aux_filter_2 米安
+EOF
+run_case Q-undo "$TMP/user-q-undo" << 'EOF'
+reset
+quanpin
+file_snap empty nova_learned.txt
+keys mian4{bs}
+file_same undone empty nova_learned.txt
+reset
+set nova_learn_off 1
+keys mian4
+commit off_commit 迷案
+file_same off empty nova_learned.txt
+EOF
+run_case Q-cycle "$TMP/user-q-cycle" << 'EOF'
+reset
+quanpin
+keys mian{tab}{down}{down}{down}{space}
+commit highlighted 谜案
+line_match cycle_code nova_learned.txt ^mian\t谜案\t[0-9]+\t0$
+reset
+keys mian
+top cycle_top 面
+second cycle_recall 谜案
+EOF
 
 # A. ] 并出来的新词。切｜瓷器：Tab 两次把焦点放到「瓷器」，按 [ 拆成「瓷」「器」、选「词」（3），
 #    焦点挪到最后一块（仍是模型选的「器」），回到「切」按两次 ] 并成「切词器」，空格上屏。

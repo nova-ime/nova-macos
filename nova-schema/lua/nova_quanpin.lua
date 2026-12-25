@@ -40,8 +40,13 @@
 -- 别的时候照旧是选词键。选自然码时这个处理器什么都不做。
 
 local tree_keys = require("nova_tree_keys")
+local syllable = require("nova_syllables")
 local layouts = require("nova_layout")
 local hotkeys = require("nova_hotkeys")
+
+-- Components have separate env tables; navigation must use this context's converter.
+local navigation_sessions = require("nova_navigation_session")
+local function navigation_env(ctx) return navigation_sessions.lookup(ctx, "quanpin") end
 
 local TABLE_FILE = "nova_quanpin.txt"
 local GARBAGE = -40.0
@@ -88,6 +93,8 @@ for _, list in ipairs({ FUZZY_INITIALS, FUZZY_FINALS }) do
 end
 -- 参考 nova_sentences 的 FUZZY_COST，单位和 log(quality) 一样；合并规则数越多罚得越重。
 local FUZZY_ALT_COST = 2.5
+-- 和 nova_sentences 的同名常量一致：罚分 × 它 = 词频上扣的 log 值。
+local FUZZY_PROB_SCALE = 0.4
 -- 待定音节猜了一个完整音节后，其余高频补全的罚分（第 2 名起）。
 local PEND_ALT_COST = 1.0
 local PREFIX_SYLS = 8
@@ -106,6 +113,14 @@ local FUZZY_SUFFIX_BONUS = 2.0
 -- 评测（gold.tsv 1898 句，整句切分）：拼对的切分不变、零误纠；全打简拼 99.2% 不变；
 -- 全拼夹一个简拼 97.3% -> 96.9%；末尾以外打错一个键的整句纠回约 45%（颠倒、按到邻键纠得最多）。
 local CORRECT = -22.0
+-- 一种错拼可能是好几个音节打错的（hoo：hao、hou、huo），都留着：切分时按上下文（音节二元词频）选，
+-- 没选中的作为备选交给整句解码和语言模型，见 unit_alternates。KIND 是各种打错法在 CORRECT 上另加的分：
+-- s 相邻两键颠倒、r 同一个键按了两下、n 按到邻键、i 漏一键、d 多按一个邻键、v 元音打混（a o e i u 之间，不相邻也算）。
+-- 按类型分开调：整体放轻到 -19，全拼夹一个简拼的切分会从 96% 掉到 81%；颠倒、重复键很少和简拼混淆，可以轻得多。
+local FIX_KIND = { s = 3.0, r = 2.0, n = 1.5, i = 0.5, d = 0, v = -1.0 }
+local FIX_KEEP = 8           -- 一种错拼最多留几个音节
+local FIX_ALTS = 4           -- 没选中的最多发布几个作备选
+local FIX_ALT_COST = 0.5     -- 备选的底罚分（单位同 FUZZY_ALT_COST），再加上打错法的差
 -- QWERTY 上每个字母的邻键。
 local NEIGHBOR = {
     q = "wa", w = "qeas", e = "wrsd", r = "etdf", t = "ryfg", y = "tugh", u = "yihj", i = "uojk",
@@ -114,6 +129,8 @@ local NEIGHBOR = {
     v = "cfgb", b = "vghn", n = "bhjm", m = "njk",
 }
 local WINDOW = 3
+-- 错拼常被先切成几个简拼、单字母，占掉窗口；数窗口时只数打对的完整音节，最多往前看这么多个单元。
+local WINDOW_MAX = 8
 local BACKSPACE, DELETE, APOSTROPHE, SEMICOLON = 0xff08, 0xffff, 0x27, 0x3b
 -- 面板点了拼音字母之后发这个键（F20），和 nova_tree_keys 的 REFRESH 是同一个键。
 local REFRESH = 0xffd1
@@ -383,28 +400,49 @@ local function load_table()
         for i = #list, PREFIX_SYLS + 1, -1 do list[i] = nil end
     end
     -- 纠错表：打错一个键的拼法 -> 最常用的音节。本身是音节的拼法不收；短于 2 个字母的不收（是简拼）。
-    local function add(typo, syllable)
+    local function add(typo, syllable, kind)
         -- 不含元音的不收：那是一串简拼（zd 是「知道」，不是 ze 按错了邻键）。
         if #typo < 2 or T.code[typo] or SYLL_ALIAS[typo] or not typo:find("[aeiouv]") then return end
-        local old = T.fix[typo]
-        if not old or T.uni[syllable] > T.uni[old] then T.fix[typo] = syllable end
+        local list = T.fix[typo]
+        if not list then list = {}; T.fix[typo] = list end
+        local cost = FIX_KIND[kind]
+        if not list[syllable] then
+            list[#list + 1] = syllable
+            list[syllable] = cost
+        elseif cost > list[syllable] then
+            list[syllable] = cost
+        end
         T.maxfix = math.max(T.maxfix, #typo)
     end
     for s in pairs(T.uni) do
         local n = #s
         for k = 1, n do
             local before, ch, after = s:sub(1, k - 1), s:sub(k, k), s:sub(k + 1)
-            add(before .. after, s)  -- 漏一键
+            add(before .. after, s, "i")  -- 漏一键
             for nb in (NEIGHBOR[ch] or ""):gmatch(".") do
-                add(before .. nb .. after, s)          -- 按到邻键
-                add(before .. nb .. ch .. after, s)    -- 多按一个邻键（在前）
-                add(before .. ch .. nb .. after, s)    -- 多按一个邻键（在后）
+                add(before .. nb .. after, s, "n")          -- 按到邻键
+                add(before .. nb .. ch .. after, s, "d")    -- 多按一个邻键（在前）
+                add(before .. ch .. nb .. after, s, "d")    -- 多按一个邻键（在后）
             end
-            add(before .. ch .. ch .. after, s)        -- 重复按了一下
+            -- 重复按了一下。开头的声母重复（ggu）不放轻：英文生词也长这样（gguf），会被拆成中文。
+            add(before .. ch .. ch .. after, s, k == 1 and "d" or "r")
+            if ch:find("[aeiou]") then                      -- 元音打混
+                for vowel in ("aeiou"):gmatch(".") do
+                    if vowel ~= ch then add(before .. vowel .. after, s, "v") end
+                end
+            end
             if k < n and ch ~= s:sub(k + 1, k + 1) then  -- 相邻两键颠倒
-                add(before .. s:sub(k + 1, k + 1) .. ch .. s:sub(k + 2), s)
+                add(before .. s:sub(k + 1, k + 1) .. ch .. s:sub(k + 2), s, "s")
             end
         end
+    end
+    for _, list in pairs(T.fix) do
+        table.sort(list, function(a, b)
+            local x, y = T.lu[a] + list[a], T.lu[b] + list[b]
+            if x ~= y then return x > y end
+            return a < b
+        end)
+        for i = #list, FIX_KEEP + 1, -1 do list[list[i]] = nil; list[i] = nil end
     end
     build_fuzzy()
     return T
@@ -426,15 +464,73 @@ local function layout_of(ctx)
 end
 
 -- 别家双拼的一串键切成单元：每两个键一个音节，末尾单独一个键是没打完的音节。
+-- 非法双拼键对不能借用自然码的读音。按当前布局反推声、韵键（只用有声母音节），
+-- 在已开启的模糊规则下唯一命中合法音节时纠回（如小鹤 db = din → ding，微软 dn → ding）。换表后重新推导。
+local sp_finals = setmetatable({}, { __mode = "k" })
+local function sp_syllable(layout, pair, fuzzy)
+    if #pair ~= 2 then return end
+    local sp = T.sp[layout]
+    if sp[pair] or not fuzzy or layout == "zrm" then return sp[pair] end
+    local ini = T.sp_initial[layout][pair:sub(1, 1)]
+    if not ini then return end
+    local finals = sp_finals[sp]
+    if not finals then
+        finals = {}
+        local seen = {}
+        for keys, syllable in pairs(sp) do
+            local initial, final = split_syllable(syllable)
+            if initial ~= "" then
+                local k = keys:sub(2)
+                local list = finals[k]
+                if not list then list = {}; finals[k] = list; seen[k] = {} end
+                if not seen[k][final] then
+                    seen[k][final] = true
+                    list[#list + 1] = final
+                end
+            end
+        end
+        sp_finals[sp] = finals
+    end
+    local flist = finals[pair:sub(2)]
+    if not flist then return end
+    local initial = ({ v = "zh", i = "ch", u = "sh" })[ini] or ini
+    local target
+    for _, final in ipairs(flist) do
+        local slot = T.fuzzy_typo[initial .. final]
+        if slot then
+            for _, rule in pairs(slot) do
+                if groups_enabled(rule.groups, fuzzy) and T.sp_key[layout][rule.target] then
+                    if target and target ~= rule.target then return end
+                    target = rule.target
+                end
+            end
+        end
+    end
+    return target
+end
+
+-- 当前方案里不成立的两个键，引擎里写成一对自然码也不成立的字母：原样传进去可能正好是另一个音节
+-- （小鹤 db 不成立，自然码的 db 是 dou），会悄悄出错字；解码停在这里，nova_sentences 才能标橙、列出改法。
+-- 宽度仍是两个字母，后面的配对不错位。首字母尽量不变；o 开头的会被符号编码接走，换掉。
+local function broken_code(pair)
+    if pair:match("^[a-np-z]%l$") and not T.inv[pair] then return pair end
+    local first = pair:match("^[a-np-z]") or "q"
+    for b = 97, 122 do
+        local code = first .. string.char(b)
+        if not T.inv[code] then return code end
+    end
+    return "qq"
+end
+
 -- abbrev（开关 sp_abbrev，默认关）：末尾单独一个声母键当简拼（声母键 + V，和全拼的简拼一样），
 -- 只打 l 出「了」，iifjl（小鹤）出「吃饭了」。前面有切不成音节的键时不换：两两配对已经错开了。
-local function sp_segment(text, layout, abbrev)
-    local sp, first, out = T.sp[layout], T.sp_first[layout], {}
+local function sp_segment(text, layout, abbrev, fuzzy)
+    local first, out = T.sp_first[layout], {}
     local i = 1
     local clean = true
     while i <= #text do
         local pair = text:sub(i, i + 1)
-        local syllable = #pair == 2 and sp[pair]
+        local syllable = sp_syllable(layout, pair, fuzzy)
         if syllable then
             out[#out + 1] = { raw = pair, code = T.code[syllable], kind = "s", syl = syllable }
             i = i + 2
@@ -444,6 +540,10 @@ local function sp_segment(text, layout, abbrev)
         elseif #pair == 1 and first[pair] then
             out[#out + 1] = { raw = pair, code = first[pair], kind = "p" }
             i = i + 1
+        elseif #pair == 2 and layout ~= "zrm" then
+            out[#out + 1] = { raw = pair, code = broken_code(pair), kind = "g" }
+            clean = false
+            i = i + 2
         else
             local ch = text:sub(i, i)
             out[#out + 1] = { raw = ch, code = ch == ";" and "" or ch, kind = "g" }
@@ -466,12 +566,12 @@ local function sp_initial_code(layout, ch)
 end
 
 -- closed：这段后面紧跟着用户打的分隔符 '：整段只有一个键时也当声母，不当没打完的音节。
-local function sp_slide(text, layout, after_abbr, closed)
-    local sp, first, out = T.sp[layout], T.sp_first[layout], {}
+local function sp_slide(text, layout, after_abbr, closed, fuzzy)
+    local first, out = T.sp_first[layout], {}
     local i = 1
     while i <= #text do
         local pair = text:sub(i, i + 1)
-        local syllable = #pair == 2 and sp[pair]
+        local syllable = sp_syllable(layout, pair, fuzzy)
         local ch = text:sub(i, i)
         local prev_j = (#out > 0 and out[#out].kind == "j") or (#out == 0 and after_abbr)
         local ini = sp_initial_code(layout, ch)
@@ -495,11 +595,11 @@ end
 -- 纯简拼：按两键对齐一个完整音节都切不出（偶数长度），而且每一对两个键都按声母读时能对上一个两字的词，
 -- 就全按声母（avwm 是 av|wm，都不是音节，「按照」「我们」都有，出 a'v'w'm；小鹤 vw 虽然是 zhei，但跨在两对中间，
 -- 不算）。qkwm 的 qk 是音节，照滑动切分出 qk'w'm「请我们」。整词由 lookup(code, chars) 判定（不算拼出来的整句）。
-local function sp_pure(text, layout, units, lookup)
+local function sp_pure(text, layout, units, lookup, fuzzy)
     if not lookup or #text < 2 or #text > 8 or #text % 2 == 1 then return units end
-    local sp, all = T.sp[layout], {}
+    local all = {}
     for i = 1, #text, 2 do
-        if sp[text:sub(i, i + 1)] then return units end
+        if sp_syllable(layout, text:sub(i, i + 1), fuzzy) then return units end
         local a = sp_initial_code(layout, text:sub(i, i))
         local b = sp_initial_code(layout, text:sub(i + 1, i + 1))
         if not a or not b or not lookup(a .. WILDCARD .. b .. WILDCARD, 2) then return units end
@@ -539,11 +639,13 @@ local function segment(text, prev, after_abbr, fuzzy, partial, at_start)
             end
             for l = 2, math.min(T.maxfix, n - i) do
                 local s = text:sub(i + 1, i + l)
-                local fix = T.fix[s]
-                if fix and (i + l < n or not T.lp[s]) then
-                    local v = score + bigram(last, fix) + CORRECT
-                    local old = best[i + l][fix]
-                    if not old or v > old[1] then best[i + l][fix] = { v, i, last, s, "s", fix } end
+                local list = T.fix[s]
+                if list and (i + l < n or not T.lp[s]) then
+                    for _, fix in ipairs(list) do
+                        local v = score + bigram(last, fix) + CORRECT + list[fix]
+                        local old = best[i + l][fix]
+                        if not old or v > old[1] then best[i + l][fix] = { v, i, last, s, "s", fix, true } end
+                    end
                 end
             end
             -- 模糊音拼法（zuang、suang、sei）作为整音节参与切分，不然会被切成 zu + ang。
@@ -652,7 +754,7 @@ local function segment(text, prev, after_abbr, fuzzy, partial, at_start)
         local raw, kind, fix = entry[4], entry[5], entry[6]
         local code = raw
         if kind == "s" then code = T.code[fix or raw] elseif kind == "j" then code = INITIAL_KEY[raw] .. WILDCARD end
-        table.insert(out, 1, { raw = raw, code = code, kind = kind, syl = fix })
+        table.insert(out, 1, { raw = raw, code = code, kind = kind, syl = fix, typo = entry[7] })
         i, last = entry[2], entry[3]
     end
     -- 末尾单独一个声母、前面是简拼：也当简拼。前面是完整音节时仍留着不动，见文件头。
@@ -668,6 +770,7 @@ end
 -- 一段原始字母（可能夹着大写和 '）切成单元。prev、after_abbr、at_start 同上。
 local function tokenize(raw, prev, after_abbr, layout, fuzzy, partial, at_start, abbrev, slide, lookup)
     local sp = layout and layout ~= "quanpin"
+    if sp and raw:find("[%u`]") then fuzzy = nil end
     local out, pos = {}, 1
     while pos <= #raw do
         local run = raw:match(sp and "^[%l;]+" or "^%l+", pos)
@@ -678,9 +781,9 @@ local function tokenize(raw, prev, after_abbr, layout, fuzzy, partial, at_start,
             local delim_before = pos > 1 and raw:sub(pos - 1, pos - 1) == "'"
             local delim_after = raw:sub(pos + #run, pos + #run) == "'"
             local units = sp and (slide and not aux_next
-                    and sp_pure(run, layout, sp_slide(run, layout, (after_abbr and pos == 1) or delim_before, delim_after),
-                        lookup)
-                    or sp_segment(run, layout, abbrev and not aux_next))
+                    and sp_pure(run, layout, sp_slide(run, layout, (after_abbr and pos == 1) or delim_before, delim_after, fuzzy),
+                        lookup, fuzzy)
+                    or sp_segment(run, layout, abbrev and not aux_next, fuzzy))
                 or segment(run, prev, after_abbr, fuzzy, partial, at_start and pos == 1)
             for _, unit in ipairs(units) do out[#out + 1] = unit end
             pos = pos + #run
@@ -809,6 +912,7 @@ end
 
 -- 拼音光标移到 r。focused=false 时回到末尾、没有焦点。移动光标时备选回到第一页。
 local function set_raw_cursor(ctx, units, r, focused)
+    ctx:set_property("nova_jump_before", "")
     ctx:set_property("nova_char_at", "")
     if focused then
         local c = code_cursor(units, r)
@@ -893,6 +997,18 @@ local function unit_alternates(unit, groups)
             check_prefix_initial_rules(T.algebra_initials)
         end
     elseif unit.kind == "s" and unit.code:match("^[a-z][a-z]$") then
+        -- 纠过的音节：同一种错拼的其他音节也是备选，由后文和语言模型定。
+        local list = unit.typo and T.fix[unit.raw]
+        if list then
+            local own, n = list[unit.syl] or 0, 0
+            for _, syllable in ipairs(list) do
+                if n >= FIX_ALTS then break end
+                if syllable ~= unit.syl then
+                    n = n + 1
+                    add(T.code[syllable], FIX_ALT_COST + math.max(0, own - list[syllable]) / FUZZY_PROB_SCALE)
+                end
+            end
+        end
         -- 完整音节：同码的所有读音（lo 同时是 lo/luo）的合法模糊变体。
         for _, syllable in ipairs(T.rev[unit.code] or {}) do
             for _, alt in ipairs(T.fuzzy[syllable] or {}) do
@@ -919,6 +1035,7 @@ local function publish(env, ctx)
     end
     ctx:set_property("nova_qp_raw", concat(units, "raw"))
     ctx:set_property("nova_qp_map", table.concat(map, ","))
+    ctx:set_property("nova_qp_syllables", syllable.mark(units))
     -- 最后一个单元只占一个编码字母时，它打的字母（nihaozho 的 zho 是 v）：空格部分上屏后按原样重新打
     -- （nova_tree_keys.commit_before_pending，nova-windows#39）。占多个编码字母（中间删过字母的乱码 iba）时为空。
     local last = units[#units]
@@ -945,8 +1062,15 @@ local function publish(env, ctx)
     end
     local groups, signature = fuzzy_groups(ctx)
     local lines, merged = {}, {}
+    -- 备选按编码发布，同一个编码在别处是打对的时，纠错的备选不发布，不能连累打对的那个音节。
+    local exact = {}
     for _, unit in ipairs(units) do
-        local alts = unit_alternates(unit, groups)
+        if not unit.typo then exact[unit.code] = true end
+    end
+    for _, unit in ipairs(units) do
+        local own = unit
+        if unit.typo and exact[unit.code] then own = { raw = unit.raw, code = unit.code, kind = unit.kind, syl = unit.syl } end
+        local alts = unit_alternates(own, groups)
         if #alts > 0 then
             local entry = merged[unit.code]
             if not entry then entry = { list = {}, seen = {} }; merged[unit.code] = entry end
@@ -985,6 +1109,7 @@ local function reset(env, ctx)
     if (ctx:get_property("nova_qp_raw") or "") ~= "" then
         ctx:set_property("nova_qp_raw", "")
         ctx:set_property("nova_qp_map", "")
+        ctx:set_property("nova_qp_syllables", "")
         ctx:set_property("nova_qp_last", "")
     end
     if (ctx:get_property("nova_qp_caret") or "") ~= "" then ctx:set_property("nova_qp_caret", "") end
@@ -1043,6 +1168,16 @@ local function apply(env, ctx, units, raw_cursor)
     if old == new then ctx:refresh_non_confirmed_composition() end
 end
 
+-- 在末尾打字时从第几个单元开始重切：往前数够 WINDOW 个打对的完整音节。
+local function tail_window(units)
+    local count, stop = 0, math.max(1, #units - WINDOW_MAX + 1)
+    for i = #units, stop, -1 do
+        if units[i].kind == "s" and not units[i].typo then count = count + 1 end
+        if count >= WINDOW then return i end
+    end
+    return stop
+end
+
 -- 在拼音位置 at 删去 removed 个字母、插入 text，重切改动附近的单元。
 local function edit(env, ctx, at, removed, text, at_end)
     local units = env.units
@@ -1059,7 +1194,9 @@ local function edit(env, ctx, at, removed, text, at_end)
         if removed > 1 and at + removed - 1 < s[2] then last = i break end
     end
     local lo, hi
-    if at_end then lo, hi = math.max(1, math.min(#units - WINDOW + 1, j - 1)), #units
+    if at_end then
+        local from = env.layout == "quanpin" and tail_window(units) or #units - WINDOW + 1
+        lo, hi = math.max(1, math.min(from, j - 1)), #units
     else lo, hi = math.max(1, j - 1), math.min(#units, last + 2) end
     -- 双拼简拼混输：配对会整体错位，纯简拼还要看整段，从头到尾重切。
     local slide = env.layout ~= "quanpin" and sp_mixed(ctx)
@@ -1124,6 +1261,7 @@ local function init(env)
     local ctx = env.engine.context
     sync_algebra(ctx)
     env.units, env.code, env.passthrough = {}, "", false
+    navigation_sessions.attach(ctx, "quanpin", env)
     env.update = ctx.update_notifier:connect(function(c)
         env.layout = layout_of(c)
         if not env.layout or c.input == "" then
@@ -1143,6 +1281,7 @@ local function init(env)
 end
 
 local function fini(env)
+    navigation_sessions.release(env.engine.context, "quanpin", env)
     env.update:disconnect()
 end
 
@@ -1159,7 +1298,7 @@ local function func(key, env)
     local edit_act = action == "transpose" or action == "kill_line" or action == "kill_block"
     local chorded = key:alt() or key:ctrl()
     if chorded and not move and not edit_act then return 2 end
-    if env.layout == "quanpin" then
+    if env.layout and env.layout ~= "zrm" then
         local groups = fuzzy_groups(ctx)
         env.fuzzy = next(groups) and groups or nil
     else
@@ -1325,6 +1464,31 @@ local function sp_pair_to_zrm(pair, layout)
     return table.concat(parts)
 end
 
+-- 别家双拼打错键时，nova_sentences 按用户实际按的键找改法：返回 { raw = 打的键, code = 键 → 自然码, semicolon }。
+-- 编码和键一一对应（每个位置宽度相同）时才有；自然码、全拼、含辅助码或简拼的输入返回 nil。
+local function typed_keys(ctx, code)
+    local layout = layout_of(ctx)
+    if not layout or layout == "zrm" or layout == "quanpin" or sp_mixed(ctx) then return nil end
+    local raw = ctx:get_property("nova_qp_raw") or ""
+    if code ~= ctx.input or #raw ~= #code or not raw:match("^[%l;]+$") then return nil end
+    return { raw = raw, semicolon = T.sp_semicolon[layout] == true,
+             code = function(keys)
+                 if #keys % 2 == 0 then return sp_pair_to_zrm(keys, layout) end
+                 -- 末尾还有半个音节：前面的照样换，最后一个键换成它的声母键。
+                 local head, last = sp_pair_to_zrm(keys:sub(1, -2), layout), T.sp_first[layout][keys:sub(-1)]
+                 return head and last and head .. last or nil
+             end }
+end
+
+-- 双拼打的第一个音节就不成立（后面不会有中文候选）。简拼混输、形码、全拼、带辅助码的输入不算。
+local function broken_head(ctx)
+    local input = ctx.input
+    if #input < 2 or not input:match("^%l+$") then return false end
+    local resolved = layouts.resolve(ctx)
+    if resolved.kind ~= "shuangpin" or sp_mixed(ctx) then return false end
+    return load_table().inv[input:sub(1, 2)] == nil
+end
+
 local function sp_initial_to_zrm(ch, layout)
     load_table()
     local ini = T.sp_initial[layout or "zrm"]
@@ -1380,66 +1544,73 @@ local function fuzzy_alts_for_tokens(ctx, tokens)
     return table.concat(lines, ";"), signature
 end
 
--- 全拼切分歧义（如 xian -> xi+an「西安」、qie -> qi+e「企鹅」、fangan -> fang+an「方案」/fan+gan「反感」）：
--- 返回与当前编码不同的所有合法两音节切分对应的 4 字节自然码。
-local function alt_splits(raw, cur_code)
-    if type(raw) ~= "string" or #raw < 3 or #raw > 12 or not raw:match("^%l+$") then return nil end
-    load_table()
-    local out, seen = nil, {}
-    for k = 1, #raw - 1 do
-        local s1 = SYLL_ALIAS[raw:sub(1, k)] or raw:sub(1, k)
-        local s2 = SYLL_ALIAS[raw:sub(k + 1)] or raw:sub(k + 1)
-        local c1, c2 = T.code[s1], T.code[s2]
-        if c1 and c2 then
-            local code = c1 .. c2
-            if code ~= cur_code and not seen[code] then
-                seen[code] = true
-                out = out or {}
-                out[#out + 1] = code
-            end
-        end
-    end
-    return out
+local graph = require("nova_qp_graph")
+local function qp_graph(raw)
+    return graph.new(raw, load_table().code, SYLL_ALIAS)
 end
 
--- 对一段 1–4 音节的全拼单元生成所有「单处局部重切」变体（某 1 音节 1->2，或相邻 2 音节 2->2），
--- 覆盖 xianshi->西安市(2->3)、xinxianquan->信息安全(3->4)、gongjingai->宫颈癌(3->3)、danganguan->档案馆(3->3) 等。
-local function alt_splits_for_span(raw_pieces, codes)
-    if not raw_pieces or not codes or #raw_pieces ~= #codes or #codes == 0 or #codes > 4 then return nil end
-    local out, seen = nil, {}
-    local function push(code)
-        if not seen[code] then
-            seen[code] = true
-            out = out or {}
-            out[#out + 1] = code
-        end
-    end
-    local function build(i, j, repl)
-        local parts = {}
-        for k = 1, i - 1 do parts[#parts + 1] = codes[k] end
-        parts[#parts + 1] = repl
-        for k = j + 1, #codes do parts[#parts + 1] = codes[k] end
-        return table.concat(parts)
-    end
-    for i = 1, #codes do
-        local sp1 = alt_splits(raw_pieces[i], codes[i])
-        if sp1 then
-            for _, alt in ipairs(sp1) do push(build(i, i, alt)) end
-        end
-        if i < #codes then
-            local sp2 = alt_splits(raw_pieces[i] .. raw_pieces[i + 1], codes[i] .. codes[i + 1])
-            if sp2 then
-                for _, alt in ipairs(sp2) do push(build(i, i + 1, alt)) end
+-- 主解码仍按原来的单处重切顺序查词，不把辅码猜测加入主候选。
+local function alt_splits_for_span(pieces, codes)
+    if not pieces or not codes or #pieces ~= #codes or #codes == 0 or #codes > 4 then return nil end
+    local raw = table.concat(pieces)
+    if not raw:match("^[a-z]+$") then return nil end
+    local g = qp_graph(raw)
+    if not g then return nil end
+    local out, seen, from = {}, {}, 0
+    for i, piece in ipairs(pieces) do
+        local stop = from + #piece
+        for j = i, math.min(i + 1, #codes) do
+            local last = j == i and stop or stop + #pieces[j]
+            if last - from >= 3 and last - from <= 12 then
+                graph.pairs(g, from, last, function(pair)
+                    if pair == table.concat(codes, "", i, j) then return end
+                    local code = table.concat(codes, "", 1, i-1) .. pair .. table.concat(codes, "", j+1)
+                    if not seen[code] then
+                        seen[code] = true
+                        out[#out+1] = code
+                    end
+                end)
             end
         end
+        from = stop
     end
-    return out
+    return #out > 0 and out or nil
+end
+
+local function alt_splits(raw, cur_code)
+    if type(raw) ~= "string" then return nil end
+    return alt_splits_for_span({raw}, {cur_code or ""})
+end
+
+-- Trusted navigation bridge. Never expose mutable units or retain an engine outside its lifecycle.
+local function navigation_snapshot(ctx)
+    local env = navigation_env(ctx)
+    if not env or env.passthrough or env.code ~= ctx.input or not env.layout
+        or layout_of(ctx) ~= env.layout then return nil end
+    local units = env.units or {}
+    local map, r = { 0 }, 0
+    for _, unit in ipairs(units) do
+        for k = 1, #unit.code do map[#map + 1] = k == #unit.code and r + #unit.raw or r end
+        r = r + #unit.raw
+    end
+    local cursor, focused = raw_cursor_of(ctx, units, #ctx.input)
+    return { raw = concat(units, "raw"), map = map, cursor = cursor, focused = focused,
+        path = graph.primary(units) }
+end
+
+local function navigation_move(ctx, position)
+    local snapshot = navigation_snapshot(ctx)
+    if not snapshot or type(position) ~= "number" or position ~= math.floor(position)
+        or position < 0 or position > #snapshot.raw then return false end
+    set_raw_cursor(ctx, navigation_env(ctx).units, position, true)
+    return true
 end
 
 -- _tokenize / _alternates 只给离线测试用；_load 还给 nova_english 查音节表。
-return { init = init, func = func, fini = fini, _tokenize = tokenize, _load = load_table,
+return { init = init, func = func, fini = fini, _tokenize = tokenize, _window = tail_window, _load = load_table,
          _alternates = unit_alternates, _groups = fuzzy_groups, uses_semicolon = uses_semicolon,
-         active_layout = active_layout, sp_pair_to_zrm = sp_pair_to_zrm,
+         navigation_snapshot = navigation_snapshot, navigation_move = navigation_move,
+         active_layout = active_layout, sp_pair_to_zrm = sp_pair_to_zrm, typed_keys = typed_keys, broken_head = broken_head,
          sp_initial_to_zrm = sp_initial_to_zrm, sp_keys_copy = sp_keys_copy,
          pinyin_to_zrm = pinyin_to_zrm, fuzzy_alts_for_tokens = fuzzy_alts_for_tokens,
-         alt_splits = alt_splits, alt_splits_for_span = alt_splits_for_span }
+         qp_graph = qp_graph, alt_splits = alt_splits, alt_splits_for_span = alt_splits_for_span }

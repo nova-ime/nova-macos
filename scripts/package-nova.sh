@@ -5,6 +5,8 @@
 # 压缩：--compression latest 加 --min-os-version 13.0，让 pkgbuild 用新的压缩算法，下载体积约为 app 的一半。
 # 签名：钥匙串里有 "Developer ID Installer" 证书就签；NOVA_INSTALLER_IDENTITY 可以指定。没有就不签。
 # 公证：设了 NOVA_NOTARY_PROFILE（xcrun notarytool store-credentials 存的名字）就提交公证并装订。
+# 有安装包签名证书、却没设 NOVA_NOTARY_PROFILE 时直接报错：1.0.6.3-beta.12 就是在读不到 ~/.zshrc 的环境里
+# 打的包，没公证也没提示就发布了。只在本机用、确实不公证时设 NOVA_SKIP_NOTARY=1。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$ROOT/build-release/Build/Products/Release/Squirrel.app"
@@ -16,8 +18,18 @@ VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleVersion" "$APP/Contents/Info
 # 测试版：安装包文件名带后缀（Nova-1.0.6.3-beta.2.pkg），pkgbuild 的 --version 用数字部分
 PRE=$(/usr/libexec/PlistBuddy -c "Print NovaPrerelease" "$APP/Contents/Info.plist" 2>/dev/null || true)
 FULL_VERSION="$VERSION${PRE:+-$PRE}"
+IDENTITY="${NOVA_INSTALLER_IDENTITY:-$(security find-identity -v \
+  | sed -n 's/.*"\(Developer ID Installer: [^"]*\)".*/\1/p' | head -1)}"
+PKG="$OUT/Nova-$FULL_VERSION.pkg"
+if [ -n "$IDENTITY" ] && [ -z "${NOVA_NOTARY_PROFILE:-}" ] && [ "${NOVA_SKIP_NOTARY:-}" != 1 ]; then
+  echo "没有设 NOVA_NOTARY_PROFILE，不会公证，用户安装时会被系统拦下。" >&2
+  echo "对外发布：在配好它的终端里重跑（写在 ~/.zshrc 里的，非交互环境读不到）。" >&2
+  echo "只在本机用：NOVA_SKIP_NOTARY=1 bash scripts/package-nova.sh" >&2
+  exit 1
+fi
 STAGE="$OUT/pkgroot"
 rm -rf "$STAGE" "$OUT/nova-component.pkg"
+rm -f "$OUT/SHA256SUMS"  # 旧的校验值不能留给失败的打包
 mkdir -p "$STAGE"
 ditto --noqtn "$APP" "$STAGE/NovaSquirrel.app"
 # 只留签名用的扩展属性（rime-install 是脚本，签名存在 com.apple.cs.*），其余删掉，免得打进安装包。
@@ -37,9 +49,6 @@ pkgbuild \
   "$OUT/nova-component.pkg"
 
 sed "s/VERSION/$VERSION/" "$PKGDIR/distribution.xml" > "$OUT/distribution.xml"
-IDENTITY="${NOVA_INSTALLER_IDENTITY:-$(security find-identity -v \
-  | sed -n 's/.*"\(Developer ID Installer: [^"]*\)".*/\1/p' | head -1)}"
-PKG="$OUT/Nova-$FULL_VERSION.pkg"
 SIGN=()
 if [ -n "$IDENTITY" ]; then SIGN=(--sign "$IDENTITY" --timestamp); else echo "没有 Developer ID Installer 证书，安装包不签名。"; fi
 productbuild --distribution "$OUT/distribution.xml" --resources "$PKGDIR/resources" --package-path "$OUT" ${SIGN[@]+"${SIGN[@]}"} "$PKG"
@@ -48,6 +57,7 @@ rm -rf "$STAGE" "$OUT/nova-component.pkg" "$OUT/distribution.xml"
 if [ -n "$IDENTITY" ] && [ -n "${NOVA_NOTARY_PROFILE:-}" ]; then
   xcrun notarytool submit "$PKG" --keychain-profile "$NOVA_NOTARY_PROFILE" --wait
   xcrun stapler staple "$PKG"
+  spctl -a -vv -t install "$PKG"  # 公证没生效就在这里停下，不留 SHA256SUMS
 fi
 # SHA256SUMS 和安装包一起传到 Release：nova-update 脚本按它校验下载。要在公证装订之后算。
 (cd "$OUT" && shasum -a 256 "$(basename "$PKG")" > SHA256SUMS)

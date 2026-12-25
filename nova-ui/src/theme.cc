@@ -316,7 +316,7 @@ struct NovaUITheme {
     text["style/branch"] = "rounded";
     text["style/divider"] = "none";
     text["style/syllable_separator"] = "space";
-    text["style/selected_char"] = "invert";
+    text["style/selected_char"] = "underline";
     text["style/preview_alt"] = "dashed";
     text["style/candidate_container"] = "pills";
     text["style/highlight"] = "fill";

@@ -10,7 +10,7 @@
 # 不碰 ~/Library/NovaSquirrel 或系统输入法，使用独立临时目录并在退出时清理。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="$ROOT/build-release/Build/Products/Release/Squirrel.app"
+APP="${NOVA_APP:-$ROOT/build-release/Build/Products/Release/Squirrel.app}"
 FW="$APP/Contents/Frameworks"
 SS="$APP/Contents/SharedSupport"
 PLUGIN="${NOVA_MODE_SWITCH_DIR:-$ROOT/../nova-plugins/plugins/mode-switch}"

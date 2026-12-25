@@ -540,13 +540,16 @@ static void TestLayoutSelectedChar() {
     nova_ui_tree_free(t);
   }
   {
-    // shape/selected_char = underline：不反色（hl_start < 0），底部画 2pt 高 focus_text 下划线。
+    // 默认主题：不反色（hl_start < 0），底部画 2pt 高 focus_text 下划线。
     std::string tree = Line("0fa0k2", 0, 4, "vswu", "中午", {"无", "五"});
     NovaUITree* t = nova_ui_tree_parse(tree.c_str());
     NovaUIContent c = ContentFromTree(t);
     NovaUIStyle s = {};
     s.font_size = 15;
-    s.selected_char_style = NOVA_SELECTED_CHAR_UNDERLINE;
+    NovaUITheme* theme = nova_ui_theme_new();
+    nova_ui_theme_style(theme, &s);
+    nova_ui_theme_free(theme);
+    CHECK(s.selected_char_style == NOVA_SELECTED_CHAR_UNDERLINE);
     Laid L(c, s, 900, false);
     CHECK(black(L, &r) == 1);
     CHECK_NEAR(r.x, 10 + 8 + 10);
@@ -743,17 +746,17 @@ static void TestTheme() {
   CHECK(!nova_ui_theme_set(t, "font/size", "abc"));
   CHECK(!nova_ui_theme_set(t, "appearance", "blue"));
   CHECK(nova_ui_theme_set(t, "appearance", "light"));
-  CHECK_STR(nova_ui_theme_get(t, "shape/selected_char"), "invert");
+  CHECK_STR(nova_ui_theme_get(t, "style/selected_char"), "underline");
   CHECK_STR(nova_ui_theme_get(t, "shape/preview_alt"), "dashed");
   CHECK(!nova_ui_theme_set(t, "shape/selected_char", "glow"));
-  CHECK(nova_ui_theme_set(t, "shape/selected_char", "underline"));
-  CHECK_STR(nova_ui_theme_get(t, "shape/selected_char"), "underline");
+  CHECK(nova_ui_theme_set(t, "shape/selected_char", "invert"));
+  CHECK_STR(nova_ui_theme_get(t, "shape/selected_char"), "invert");
   CHECK(!nova_ui_theme_set(t, "shape/preview_alt", "dotted"));
   CHECK(nova_ui_theme_set(t, "shape/preview_alt", "solid"));
   CHECK_STR(nova_ui_theme_get(t, "shape/preview_alt"), "solid");
   NovaUIStyle custom_s = {};
   nova_ui_theme_style(t, &custom_s);
-  CHECK(custom_s.selected_char_style == NOVA_SELECTED_CHAR_UNDERLINE);
+  CHECK(custom_s.selected_char_style == NOVA_SELECTED_CHAR_INVERT);
   CHECK(custom_s.preview_alt_style == NOVA_PREVIEW_ALT_SOLID);
   CHECK(!nova_ui_theme_set(t, "nope", "1"));
   CHECK(nova_ui_theme_get(t, "nope") == nullptr);
@@ -792,7 +795,7 @@ static void TestTheme() {
   CHECK(s.chip_radius > 0 && s.chip_radius < 1e-6);  // 0 圆角是真的 0，不是「用默认」
   CHECK_NEAR(s.card_radius, 10);
   // 旧主题没写新定语时自动走默认规则，不报错。
-  CHECK(s.selected_char_style == NOVA_SELECTED_CHAR_INVERT);
+  CHECK(s.selected_char_style == NOVA_SELECTED_CHAR_UNDERLINE);
   CHECK(s.preview_alt_style == NOVA_PREVIEW_ALT_DASHED);
   nova_ui_theme_free(t);
 
@@ -1513,6 +1516,36 @@ static void TestSkinSpecAndArrange() {
 }
 
 void TestAltLabelStart() {
+  {
+    auto tree = Line("0o", 0, 2, "ni", "你", {"妮"});
+    NovaUIAssembleInput x = {};
+    x.input = "ni";
+    x.prop_tree = tree.c_str();
+    x.num_candidates = 1;
+    x.prop_annotations = "1:1:dim:12:nb";
+    Assembled a(x);
+    CHECK(std::string(a.v->blocks[0].alts[0].text) == "妮");
+    for (bool linear : {true, false}) for (bool upward : {true, false})
+      for (bool share : {true, false}) for (double size : {14., 20., 28.}) {
+        Laid layout(*a.v, size, linear, share, 900, upward);
+        CHECK(layout.Run("妮") && layout.Run("nb") && layout.Run("1"));
+        CHECK(layout.Run("nb") && layout.Run("nb")->font_size == 12);
+        int pins = 0;
+        for (int i = 0; i < layout.v->hit_count; ++i) {
+          const auto& h = layout.v->hits[i];
+          if (h.action == NOVA_ACTION_PIN && h.value == 1) ++pins;
+        }
+        CHECK(pins == 1);
+      }
+    for (int width : {45, 900}) {
+      Laid layout(*a.v, 15, false, false, width, false);
+      bool seen = false;
+      for (int i = 0; i < layout.v->run_count; ++i)
+        if (std::string(layout.v->runs[i].text) == "nb") seen = true;
+      CHECK(seen == (width == 900));
+    }
+  }
+
   // Overview mode with prop_alt_label_start = "2": labels and NOVA_ACTION_PIN start from 2.
   {
     std::string tree = Line("0o", 0, 4, "gvdh", "归档", {"柜当", "龟档"}) +

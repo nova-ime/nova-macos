@@ -171,7 +171,7 @@ int main(int argc, char** argv) {
   check("apostrophe_after_syllable", km, "qk'w'm", "qywVmV", "请我们");
   // 不开插件：和没装一样，不切简拼。
   check("off_wm", "", "wm", "wm", "");
-  check("off_avwm", "", "avwm", "avzm", "");
+  check("off_avwm", "", "avwm", "avwm", "");  // 打错键显示用户按的字母
   api->destroy_session(sid); api->finalize();
   if (failures) { std::printf("FAILED %d\n", failures); return 1; }
   std::printf("ALL sp-mixed example checks PASSED\n");

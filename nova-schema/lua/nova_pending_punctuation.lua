@@ -8,7 +8,7 @@ local MARKS = { [","] = true, ["."] = true, ["?"] = true, ["!"] = true,
                 [":"] = true, [";"] = true, ["\\"] = true }
 
 local function pending_mark(key, env, ctx)
-    if key.keycode < 0x21 or key.keycode > 0x7e or ctx:get_option("ascii_punct") then return end
+    if key.keycode < 0x21 or key.keycode > 0x7e then return end
     local char = string.char(key.keycode)
     if not MARKS[char] then return end
     -- A semicolon can be part of a double-pinyin syllable or a shape-code word.
@@ -25,6 +25,8 @@ local function pending_mark(key, env, ctx)
     if raw:match("^%a[%w_+.-]*@") or raw:match("^www%.") or raw:match("^%a+:[/%.]") then return end
     if ctx.caret_pos ~= #ctx.input or ctx:get_property("nova_cursor") ~= "" then return end
     if hotkeys.action(key, ctx) then return end
+    -- 英文标点沿用实际按键；仍须先排除网址、双拼分号、快捷键和编辑状态。
+    if ctx:get_option("ascii_punct") then return char end
     local shape = ctx:get_option("full_shape") and "full_shape" or "half_shape"
     local config = env.engine.schema.config
     local path = "punctuator/" .. shape .. "/" .. char
