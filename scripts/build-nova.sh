@@ -178,6 +178,10 @@ if [ -f "$PLUG" ]; then
   fi
   codesign --force --sign - --entitlements resources/Squirrel.entitlements "$APP"
 fi
+# 增量构建不清 app：在本机跑过的测试会在 Contents/MacOS/ 下留个人记忆（nova_lm/personal_memory*.tsv），
+# 签名前删掉，不能封进安装包（1.0.6.3-beta.12 带出去过）。
+rm -rf "$APP/Contents/MacOS/nova_lm"
+find "$APP" -name .DS_Store -delete
 IDENTITY="${NOVA_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
   | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1 || true)}"
 if [ -z "$IDENTITY" ]; then
