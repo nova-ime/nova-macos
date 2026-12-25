@@ -12,6 +12,10 @@
 #       用两张表生成 nova_wx.dict.yaml 和 nova_wx_jp.dict.yaml。app 里的 Swift 版（sources/NovaAuxDict.swift）
 #       做同样的事，两边的输出必须逐字节一致；自然码的输出必须和 wx2nova.py 生成的词库正文一致。
 #
+#   python3 -I aux_tables.py fix <nova_aux_<方案>.txt> <aux_fixes/<方案>.tsv> <输出>
+#       按更正表改上游写错的辅助码（字\t正确的码）。正确的码放在最前，原来的码留着：用惯了的人照样打得出来。
+#       更正表里的字上游没有、或者上游已经改对了，都报错停下，免得更正表过时了没人知道。
+#
 # 生成规则和 wx2nova.py 一样：一个词里有字带几个辅助码时展开成多条，每个词最多 4 条；
 # 简拼表每个词一条，词频取开头的数字，是 0 的不收。
 #
@@ -83,6 +87,30 @@ def make_aux(src, out, tables):
     print(f"{out.name}: {len(table)} 字", file=sys.stderr)
 
 
+def fix_aux(src, fixes, out):
+    todo = {}
+    for line in fixes.open(encoding="utf-8"):
+        line = line.rstrip("\n")
+        if line and not line.startswith("#"):
+            ch, _, code = line.partition("\t")
+            if not re.fullmatch("[a-z]{2}", code) or ch in todo:
+                raise SystemExit(f"更正表这一行不对：{line}")
+            todo[ch] = code
+    count = len(todo)
+    with out.open("w", encoding="utf-8") as f:
+        for line in src.open(encoding="utf-8"):
+            ch, _, codes = line.rstrip("\n").partition("\t")
+            if ch in todo:
+                right, old = todo.pop(ch), codes.split(",")
+                if old[0] == right:
+                    raise SystemExit(f"{ch} 上游已经是 {right}，从更正表里删掉")
+                codes = ",".join([right] + [c for c in old if c != right])
+            f.write(f"{ch}\t{codes}\n")
+    if todo:
+        raise SystemExit(f"码表里没有这些字：{''.join(todo)}")
+    print(f"{out.name}: 更正 {count} 字", file=sys.stderr)
+
+
 def header(name, scheme, imports):
     return (f"# 由星语按{scheme}辅助码生成（词库来自万象拼音，CC-BY-4.0），不要手改。\n"
             f"---\nname: {name}\nversion: \"wx\"\nsort: by_weight\nuse_preset_vocabulary: false\n"
@@ -117,6 +145,8 @@ def main():
         make_base(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4:])
     elif cmd == "aux":
         make_aux(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4:])
+    elif cmd == "fix":
+        fix_aux(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]))
     elif cmd == "gen":
         generate(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), sys.argv[5])
     else:

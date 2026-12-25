@@ -15,6 +15,10 @@ unset NOVA_ANNOTATION_BUILD NOVA_ANNOTATION_BENCH
 for s in zrm flypy moqi tiger; do
   echo "SCHEME $s"
   export NOVA_ANNOTATION_CODES="$A/nova_aux_$s.txt"
+  if [ -f "scripts/wanxiang/aux_fixes/$s.tsv" ]; then  # 和 build-nova.sh 一样先更正
+    python3 -I -B scripts/wanxiang/aux_tables.py fix "$NOVA_ANNOTATION_CODES" "scripts/wanxiang/aux_fixes/$s.tsv" "$T/codes-$s.tsv"
+    export NOVA_ANNOTATION_CODES="$T/codes-$s.tsv"
+  fi
   if [ "$s" = tiger ]; then
     cmp "$NOVA_ANNOTATION_CODES" "$MARKET/plugins/aux-tiger/codes.tsv"
   else

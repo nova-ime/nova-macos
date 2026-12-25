@@ -63,7 +63,14 @@ python3 -I -c 'import lzma, sys; open(sys.argv[2], "wb").write(lzma.compress(ope
 # 内置插件（docs/plugins.md）：双拼插件整个在仓库的 plugins/ 里；辅助码插件在仓库里只有 manifest，
 # codes.tsv 从词库缓存放进去，再按文件内容写 files:。最后用和导入时一样的规则校验一遍，不过就不出包。
 cp -R plugins "$SS/plugins"
-for x in $AUX_SCHEMES; do cp "$DICT/aux/nova_aux_$x.txt" "$SS/plugins/aux-$x/codes.tsv"; done
+# 上游写错的码按 scripts/wanxiang/aux_fixes/<方案>.tsv 更正（nova-macos#68）。
+for x in $AUX_SCHEMES; do
+  if [ -f "scripts/wanxiang/aux_fixes/$x.tsv" ]; then
+    python3 -I -B scripts/wanxiang/aux_tables.py fix "$DICT/aux/nova_aux_$x.txt" "scripts/wanxiang/aux_fixes/$x.tsv" "$SS/plugins/aux-$x/codes.tsv"
+  else
+    cp "$DICT/aux/nova_aux_$x.txt" "$SS/plugins/aux-$x/codes.tsv"
+  fi
+done
 python3 -I -B scripts/novaplugin.py seal "$SS"/plugins/aux-*
 python3 -I -B scripts/novaplugin.py check "$SS"/plugins/* --quanpin nova-schema/nova_quanpin.txt \
   --base "$DICT/aux/nova_wx.base.txt" > "$SS/../plugins-check.txt" \
