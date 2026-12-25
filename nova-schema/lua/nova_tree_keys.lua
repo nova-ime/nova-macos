@@ -302,7 +302,7 @@ local function parse_tree(tree)
                         english = head_flags:find("e", 1, true) ~= nil,
                         overview = fields[1]:find("o", 1, true) ~= nil,
                         highlight = tonumber(fields[1]:match("h(%d+)")),
-                        from = tonumber(fields[2]), to = tonumber(fields[3]),
+                        from = tonumber(fields[2]), to = tonumber(fields[3]), key = fields[4],
                         text = before_separator(fields[5]), alts = {} }
         for i = 6, #fields do
             local text, _, to, from, code = fields[i]:match("^([^\31]*)\31([^\31]*)\31(%d+)\31?(%d*)\31?(%l*)")
@@ -335,13 +335,17 @@ local function commit_event(ctx, text)
     local input = ctx.input:sub(seg._start + 1, seg._end)
     event.input = input
     local marks = block_marks(ctx, input)
-    for _, block in ipairs((parse_tree(ctx:get_property("nova_tree") or ""))) do
+    local tree, has_english = parse_tree(ctx:get_property("nova_tree") or ""), false
+    for _, block in ipairs(tree) do has_english = has_english or block.english end
+    for _, block in ipairs(tree) do
         -- 空格上屏时先退掉了末尾的字母（半个音节、打错键的尾巴），树上落到这一段外面的块不算。
         if block.to <= #input then
             local kept, replaced = marks(block)
+            -- 双拼里奇数个字母的英文词后面，中文按错开一位的键重新配对（nova_english），和输入里的编码对不上：不学。
+            local shifted = has_english and block.key ~= input:sub(block.from + 1, block.to)
             event.blocks[#event.blocks + 1] = { code = policy.code_of(input, block.from, block.to), text = block.text,
                                                 from = block.from, to = block.to,
-                                                chosen = block.chosen, aux = block.aux, typo = block.typo,
+                                                chosen = block.chosen, aux = block.aux, typo = block.typo or shifted,
                                                 kept = kept, replaced = replaced }
         end
     end

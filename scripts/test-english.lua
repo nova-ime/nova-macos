@@ -229,6 +229,24 @@ do
                "flypy legal-sp go mounted in tree overview")
     end
 
+    -- 句中英文：小鹤 woysgithub、vegeapihfhc（api 后面错开一位）；打错键撞上生僻三字母词（dee）不当英文。
+    do
+        local cands, tree = run_sp("flypy", "woysgithub", "woysgithuc", "0a0\t0\t4\twoys\t我用\31\n0tua0\t4\t10\tgithuc\tgithub\31")
+        assert(cands[1].text == "我用github", "flypy woysgithub: " .. cands[1].text)
+        assert(tree:find("0ea0\t4\t10\t", 1, true), "github is an english block: " .. tree)
+        cands = run_sp("flypy", "vegeapihfhc", "vegeapihfhy", "0a0\t0\t4\tvege\t这个\31\n0tua0\t4\t11\tapihfhy\tapihfhc\31")
+        assert(cands[1].text == "这个api很好", "flypy vegeapihfhc: " .. cands[1].text)
+        cands = run_sp("flypy", "vegedeehk", "vegedeehk", "0a0\t0\t9\tvegedeehk\t中文首选\31")
+        assert(cands[1].text == "中文首选", "flypy dee is not english")
+        -- 切得通的双拼首选不动，英文写法第 2：这个 | 拿土 | 热。
+        cands = run_sp("flypy", "vegenature", "vegenature",
+            "0a0\t0\t4\tvege\t这个\31\n0a0\t4\t8\tnatu\t拿土\31\n0a0\t8\t10\tre\t热\31")
+        assert(cands[1].text == "中文首选" and cands[2].text == "这个nature", "flypy vegenature #2: " .. tostring(cands[2] and cands[2].text))
+        -- 只占一块、4 个字母的多半是真中文（错的）：不给。
+        cands = run_sp("flypy", "vegecode", "vegecode", "0a0\t0\t4\tvege\t这个\31\n0a0\t4\t8\tcode\t错的\31")
+        assert(not cands[2], "flypy vegecode has no #2")
+    end
+
     -- 小鹤双拼多块树已有 o 块（第 2 块）：英文挂到已有 o 块，保持单列
     do
         local tree = "0a0\t0\t2\tma\t吗\31\n0oa0\t2\t4\tke\t可\31\t克\31\0314"
