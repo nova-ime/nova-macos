@@ -12,6 +12,8 @@
 --   当作还在打中文，不然首选会来回跳。整个英文词（bank、paris）照样出：
 --   词库里约 7% 的词（bank、basic、again）就是这个样子，挡掉就打不出来了。代价是打 laidao 的路上
 --   打到 laid 时首选会先变成英文。
+--      句末那段只是词头（hoo 是 hood 的开头）、又正好能纠成一个常用音节（hao）时，中文排第 1，带英文的写法排第 2
+--      （henhoo 出「很好」、「很hoo」）；接着打成整个英文词，英文照旧排第 1。
 --   4. 整串是英文词、也切得成音节（make、you）：中文照旧当首选，英文排第 2 位。
 --      例外：中文首选里没有一个多字词、全是单字凑的（meeting 是「么额挺」、time 是「提么」），英文当首选。
 -- 双拼（自然码、小鹤、微软、搜狗及双拼插件）：
@@ -298,9 +300,18 @@ local function segment_chinese(env, cn_units)
     return blocks
 end
 
+-- 打错一个键、能纠成常用音节的单元（hoo → hao）。音节在语料里的占比不到千分之一的不算常用。
+local COMMON_SYLLABLE = math.log(0.001)
+local function common_fix(u)
+    if u.kind ~= "s" or not u.syl then return false end
+    local freq = quanpin._load().lu[u.syl]
+    return freq ~= nil and freq >= COMMON_SYLLABLE
+end
+
 -- 中文夹英文：从左到右，每个位置找最长的、切不成音节的英文词（最后一段可以是英文词的前缀），
 -- 找不到就把这个单元算作中文。中文和英文都有时返回分段列表，否则返回 nil。
-local function build_mixed(env, raw, units)
+-- prefer_fix：句末只是词头、又能纠成常用音节的那个单元算中文；state.demoted 记下有没有这样的单元。
+local function build_mixed(env, raw, units, prefer_fix, state)
     if #units < 2 then return nil end
     local spans, r, c = {}, 0, 0
     for i, u in ipairs(units) do
@@ -317,7 +328,12 @@ local function build_mixed(env, raw, units)
             if len >= 2 and len <= max_len then
                 local sub = raw:sub(r0 + 1, r1)
                 local hit = words[sub]
-                    or (to == #units and len >= 3 and prefixes[sub] and not typing_chinese(units, from, to))
+                if not hit and to == #units and len >= 3 and prefixes[sub] and not typing_chinese(units, from, to) then
+                    hit = true
+                    if prefer_fix and from == to and from > 1 and common_fix(units[from]) then
+                        hit, state.demoted = false, true
+                    end
+                end
                 if hit and not all_clean(units, from, to) then return to, sub end
             end
         end
@@ -517,7 +533,14 @@ local function lexicon_run(env, units)
     return parts
 end
 
+local function parts_text(parts)
+    local t = {}
+    for _, p in ipairs(parts) do t[#t + 1] = p.en or p.text end
+    return table.concat(t)
+end
+
 -- 全拼的首选该不该换成英文：返回 (纯英文字符串, nil) 或 (nil, 中英混输分段列表)。
+-- 第三个返回值：排第 2 位的带英文的写法（句末的词头让给了纠错）。
 local function quanpin_pick(env, word, tree)
     local groups = quanpin._groups(env.engine.context)
     local ok, units = pcall(quanpin._tokenize, word, "", false, "quanpin", next(groups) and groups or nil)
@@ -545,8 +568,16 @@ local function quanpin_pick(env, word, tree)
         return word, nil
     end
     if #word >= 4 then
-        local ok2, parts = pcall(build_mixed, env, word, units)
-        if ok2 and parts then return nil, parts end
+        local state = {}
+        local ok2, parts = pcall(build_mixed, env, word, units, true, state)
+        local second
+        if ok2 and state.demoted then
+            local ok3, english_parts = pcall(build_mixed, env, word, units)
+            if ok3 and english_parts and english_parts[#english_parts].en then
+                second = { text = parts_text(english_parts), raw = units[#units].raw, count = #units }
+            end
+        end
+        if ok2 and (parts or second) then return nil, parts, second end
     end
     return nil, nil
 end
@@ -642,6 +673,20 @@ local function shuangpin_pick(ctx, word)
     return nil, true
 end
 
+-- 带英文的写法：前面的字和首选一样，只把最后一个字换成打的字母（按词库另拼一遍，前面的字会和首选不同）。
+-- 首选不是一个音节一个字（中间还夹着英文词）时，用按词库拼的。
+local function second_text(second, top)
+    if utf8.len(top) ~= second.count then return second.text end
+    return top:sub(1, utf8.offset(top, -1) - 1) .. second.raw
+end
+
+-- 把带英文的写法挂成整串的第一个备选；树不能挂时原样返回。
+local function with_second(tree, len, text)
+    local ok, new_tree = pcall(tree_alts.inject_whole, tree, len, { text }, { mount = "overview", position = "head" })
+    if not ok then log.error("nova_english: " .. tostring(new_tree)) end
+    return ok and new_tree or tree
+end
+
 local function init(env)
     load_words()
     env.translator = Component.Translator(env.engine, "", "script_translator@translator")
@@ -675,20 +720,24 @@ local function func(input, env)
                 for rest in input:iter() do yield(rest) end
                 return
             end
-            local pure_en, mixed_parts, attach_alt
+            local pure_en, mixed_parts, attach_alt, second
             if is_quanpin then
-                pure_en, mixed_parts = quanpin_pick(env, word, tree)
+                pure_en, mixed_parts, second = quanpin_pick(env, word, tree)
             else
                 pure_en, attach_alt = shuangpin_pick(ctx, word)
             end
+            if second and not mixed_parts then second = second_text(second, cand.text)
+            elseif second then second = second.text end
             if mixed_parts then
                 local top, new_tree = build_mixed_tree(env, ctx, code, mixed_parts, tree)
+                if second then new_tree = with_second(new_tree, #code, second) end
                 ctx:set_property("nova_tree", new_tree)
                 ctx:set_property("nova_tree_input", ctx.input)
                 yield(Candidate("english", seg._start, seg._end, top, ""))
-                if cand.text ~= top then yield(cand) end
+                if second then yield(Candidate("english", seg._start, seg._end, second, "")) end
+                if cand.text ~= top and cand.text ~= second then yield(cand) end
                 for rest in input:iter() do
-                    if rest.text ~= top then yield(rest) end
+                    if rest.text ~= top and rest.text ~= second then yield(rest) end
                 end
                 if known and top ~= word then yield(Candidate("english", seg._start, seg._end, word, "")) end
                 return
@@ -702,6 +751,15 @@ local function func(input, env)
                 if cand.text ~= pure_en then yield(cand) end
                 for rest in input:iter() do
                     if rest.text ~= pure_en then yield(rest) end
+                end
+                return
+            end
+            if second and second ~= cand.text then
+                ctx:set_property("nova_tree", with_second(tree, #code, second))
+                yield(cand)
+                yield(Candidate("english", seg._start, seg._end, second, ""))
+                for rest in input:iter() do
+                    if rest.text ~= second then yield(rest) end
                 end
                 return
             end

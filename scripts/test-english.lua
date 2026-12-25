@@ -256,4 +256,33 @@ do
     end
 end
 
+-- 句末只是英文词头（hoo ← hood）、又能纠成常用音节（hao）：中文第 1，带英文的写法第 2，前面的字和首选一样；
+-- 整个英文词、单独打的词头、不能纠的词头照旧。
+do
+    context.options = { quanpin = true, english = true }
+    local function menu(raw, top, tree)
+        local units, code = q._tokenize(raw, "", false, "quanpin"), ""
+        for _, u in ipairs(units) do code = code .. u.code end
+        context.input = code
+        seg = { _start = 0, _end = #code, has_tag = function(_, tag) return tag == "abc" end }
+        context.properties = { nova_qp_raw = raw, nova_tree = tree(#code, code) }
+        local out = {}
+        yield = function(c) out[#out + 1] = c.text end
+        -- 和 Rime 一样，第二次 iter() 接着往下走，不从头再来。
+        local next_cand = stream({ Candidate("sentence", 0, #code, top), Candidate("sentence", 0, #code, "别的") }):iter()
+        english.func({ iter = function() return next_cand end }, env)
+        n = n + 1
+        return out, context.properties.nova_tree
+    end
+    local function one(top) return function(len, code) return table.concat({ "0oa0", "0", tostring(len), code, top .. "\31" }, "\t") end end
+    for raw, tail in pairs({ henhoo = "hoo", henhoa = "hoa" }) do
+        local out, tree = menu(raw, "狠好", one("狠好"))
+        assert(out[1] == "狠好" and out[2] == "狠" .. tail and out[3] == "别的", raw .. ": " .. table.concat(out, "|"))
+        assert(tree:find("狠好\31\t狠" .. tail, 1, true), raw .. ": " .. tree)
+    end
+    for raw, want in pairs({ henhook = "hook", henhood = "hood" }) do
+        local out = menu(raw, "中文", one("中文"))
+        assert(out[1]:sub(-#want) == want, raw .. ": " .. out[1])
+    end
+end
 print("PASS " .. n .. " English routing/tree regression cases")

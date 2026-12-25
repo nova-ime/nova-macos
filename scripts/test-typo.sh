@@ -36,7 +36,7 @@ static void key(int k) {
 static void use(const char* layout) {
   api->clear_composition(sid);
   const string l = layout;
-  api->set_option(sid, "zrm", l == "zrm"); api->set_option(sid, "quanpin", l == "quanpin");
+  api->set_option(sid, "zrm", l == "zrm"); api->set_option(sid, "quanpin", l == "quanpin"); api->set_option(sid, "english", True);
   api->set_property(sid, "nova_layout", layout); api->set_property(sid, "nova_plugins_gen", "1");
   api->set_property(sid, "nova_lm_reset", "1"); committed.clear();
 }
@@ -73,6 +73,16 @@ int main(int, char** v) {
   for (auto& [in, want] : std::map<string, string>{{"nihooma", "你好吗"}, {"nohaoma", "你好吗"}, {"nihaoma", "你好吗"},
          {"zhegewnetihenjiandan", "这个问题很简单"},
          {"zhegewentihenjiandan", "这个问题很简单"}, {"wm", "我们"}, {"zgr", "中国人"}}) {
+    use("quanpin"); type(in); check(top() == want, "全拼 " + in, top());
+  }
+  // 句末只是英文词头、又能纠成常用音节：中文第 1，带英文的写法第 2；整个英文词不变。
+  for (auto& [in, want] : std::map<string, std::pair<string, string>>{{"henhoo", {"很好", "很hoo"}}, {"henhoa", {"很好", "很hoa"}}}) {
+    use("quanpin"); type(in); RIME_STRUCT(RimeContext, c); string second;
+    if (api->get_context(sid, &c)) { if (c.menu.num_candidates > 1) second = c.menu.candidates[1].text; api->free_context(&c); }
+    check(top() == want.first && second == want.second, "全拼 " + in, top() + "，第 2 位 " + second);
+    key('1'); check(prop("nova_tree").find(want.second) != string::npos || committed == want.second, in + " 按 1 换成英文写法", prop("nova_tree") + committed);
+  }
+  for (auto& [in, want] : std::map<string, string>{{"henhook", "很hook"}, {"henhood", "很hood"}, {"zhegehook", "这个hook"}, {"henhooa", "很好啊"}}) {
     use("quanpin"); type(in); check(top() == want, "全拼 " + in, top());
   }
   use("flypy"); type("wodbvege");
