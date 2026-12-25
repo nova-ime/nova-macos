@@ -18,6 +18,7 @@ enum NovaOptions {
   private static let layoutKey = "NovaLayout"
   private static let chosenKey = "NovaLayoutChosen"
   private static let overviewModeKey = "NovaOverviewMode"
+  private static let phrasesModeKey = "NovaPhrasesMode"
   private static let addPhraseKeyCodeKey = "NovaAddPhraseKeyCode"
   private static let addPhraseModifiersKey = "NovaAddPhraseModifiers"
 
@@ -163,6 +164,18 @@ enum NovaOptions {
     }
     set {
       UserDefaults.standard.set(newValue, forKey: overviewModeKey)
+      NotificationCenter.default.post(name: changed, object: nil)
+    }
+  }
+
+  /// 自定义短语默认位置：top（默认置顶，适合快速输入）| alt（排在常用字后，挂树备选）。
+  static var phrasesMode: String {
+    get {
+      return UserDefaults.standard.string(forKey: phrasesModeKey) == "alt" ? "alt" : "top"
+    }
+    set {
+      let normalized = (newValue == "alt") ? "alt" : "top"
+      UserDefaults.standard.set(normalized, forKey: phrasesModeKey)
       NotificationCenter.default.post(name: changed, object: nil)
     }
   }
@@ -344,6 +357,7 @@ enum NovaOptions {
             ("nova_lm_reranker", lmReranker),
             ("nova_lm_reranker_weight", lmRerankerWeight),
             ("nova_overview_mode", overviewMode),
+            ("nova_phrases_mode", phrasesMode),
             ("nova_lm_input_style", inputStyle),
             ("nova_lm_auto_fix", String(autoFixChars)),
             ("nova_aux_scheme", NovaAux.scheme),
@@ -538,6 +552,11 @@ private final class NovaOptionsPane: NovaSettingsPane {
   private var pluginObserver: NSObjectProtocol?
   private let frontend = NovaFrontendSection()
   private let inputStyle = NovaInputStyleSection()
+  private let voiceEnableBox = NovaUI.checkbox("启用离线语音输入") { NovaOptions.voiceEnabled = $0 }
+  private let voiceLearnedBox = NovaUI.checkbox("自动接入个人学词库（动态检索 3–8 词）") { NovaOptions.voiceUseLearned = $0 }
+  private let voicePolishBox = NovaUI.checkbox("断句、数字格式化与口误整理") { NovaOptions.voicePolish = $0 }
+  private var voiceHotkeyPopup: NSPopUpButton!
+  private var voiceStatusLabel: NSTextField!
   private var observer: NSObjectProtocol?
 
   override func build() {
@@ -553,6 +572,21 @@ private final class NovaOptionsPane: NovaSettingsPane {
     stack.addFullWidth(NovaUI.separator())
     stack.addFullWidth(frontend)
     stack.addArrangedSubview(NovaUI.label("中英切换：单按 Shift。", color: .secondaryLabelColor))
+    stack.addFullWidth(NovaUI.separator())
+    stack.addArrangedSubview(NovaUI.headline("离线语音输入"))
+    stack.addArrangedSubview(voiceEnableBox)
+    voiceHotkeyPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    for item in NovaOptions.voiceHotkeys { voiceHotkeyPopup.addItem(withTitle: item.name) }
+    voiceHotkeyPopup.target = self
+    voiceHotkeyPopup.action = #selector(voiceHotkeyChanged(_:))
+    stack.addArrangedSubview(NovaUI.hstack([NovaUI.label("触发按键：", color: .secondaryLabelColor), voiceHotkeyPopup]))
+    stack.addArrangedSubview(voiceLearnedBox)
+    stack.addArrangedSubview(voicePolishBox)
+    voiceStatusLabel = NovaUI.label("", color: .secondaryLabelColor)
+    stack.addArrangedSubview(NovaUI.hstack([
+      voiceStatusLabel,
+      NovaUI.button("管理语音模型…") { _ in NovaPluginsLauncher.open(tab: "market") },
+    ]))
     stack.addFullWidth(NovaUI.separator())
     stack.addArrangedSubview(NovaUI.headline("模糊音"))
     stack.addArrangedSubview(NovaUI.wrapping(
@@ -621,9 +655,24 @@ private final class NovaOptionsPane: NovaSettingsPane {
     super.willOpen()
   }
 
+  @objc private func voiceHotkeyChanged(_ sender: NSPopUpButton) {
+    let idx = sender.indexOfSelectedItem
+    guard idx >= 0, idx < NovaOptions.voiceHotkeys.count else { return }
+    NovaOptions.voiceHotkey = NovaOptions.voiceHotkeys[idx].id
+  }
+
   private func refresh() {
     for box in boxes { box.button.state = NovaOptions.toggle(box.id) ? .on : .off }
     for box in fuzzyBoxes { box.button.state = NovaOptions.fuzzyPair(box.id) ? .on : .off }
+    voiceEnableBox.state = NovaOptions.voiceEnabled ? .on : .off
+    voiceLearnedBox.state = NovaOptions.voiceUseLearned ? .on : .off
+    voicePolishBox.state = NovaOptions.voicePolish ? .on : .off
+    if let idx = NovaOptions.voiceHotkeys.firstIndex(where: { $0.id == NovaOptions.voiceHotkey }) {
+      voiceHotkeyPopup.selectItem(at: idx)
+    }
+    voiceStatusLabel.stringValue = NovaVoiceLauncher.hasVoiceModels
+      ? "语音模型已就绪（离线双引擎）"
+      : "未安装语音模型包（约 407 MB）"
     frontend.refresh()
     inputStyle.refresh()
   }
@@ -705,6 +754,9 @@ private final class NovaHelpPane: NovaSettingsPane {
 private final class NovaAdvancedPane: NovaSettingsPane {
   private let phraseMessage = NovaUI.wrapping("", width: NovaUI.contentWidth - 32, color: .secondaryLabelColor)
   private let hotkeyRecorder = NovaHotkeyRecorderButton()
+  private let phrasesAltBox = NovaUI.checkbox("自定义短语排在常用字后（不抢首位，挂树备选）") {
+    NovaOptions.phrasesMode = $0 ? "alt" : "top"
+  }
   private let exportMessage = NovaUI.wrapping("", width: NovaUI.contentWidth - 32, color: .labelColor, selectable: true)
 
   override func build() {
@@ -735,6 +787,7 @@ private final class NovaAdvancedPane: NovaSettingsPane {
         NovaUI.button("自定义短语…") { [weak self] _ in self?.openPhrasesEditor() },
         NovaUI.button("导入短语文件…") { [weak self] _ in self?.importPhrasesFile() }
       ]),
+      phrasesAltBox,
       NovaUI.hstack([
         NovaUI.button("打开设置文件夹") { _ in NSWorkspace.shared.open(SquirrelApp.userDir) },
         NovaUI.button("重新加载设置") { _ in NSApp.squirrelAppDelegate.deploy() },
@@ -754,6 +807,7 @@ private final class NovaAdvancedPane: NovaSettingsPane {
 
   override func willOpen() {
     hotkeyRecorder.updateTitle()
+    phrasesAltBox.state = NovaOptions.phrasesMode == "alt" ? .on : .off
     phraseMessage.stringValue = ""
     phraseMessage.isHidden = true
     exportMessage.stringValue = ""

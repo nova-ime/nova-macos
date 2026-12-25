@@ -14,8 +14,12 @@
 --   打到 laid 时首选会先变成英文。
 --   4. 整串是英文词、也切得成音节（make、you）：中文照旧当首选，英文排第 2 位。
 --      例外：中文首选里没有一个多字词、全是单字凑的（meeting 是「么额挺」、time 是「提么」），英文当首选。
--- 双拼（自然码、小鹤等）：几乎任何字母串都是合法的双拼码，判断不了是不是英文。
---   只在中文没有候选时英文当首选（小鹤的 will），其余英文排第 2 位，翻页（PageDown）能选到。
+-- 双拼（自然码、小鹤、微软、搜狗及双拼插件）：
+--   1. 整串命中英文词库、且按当前双拼表切不成完整合法双拼（奇数长度或含非法双拼对，如小鹤下的
+--      hello / python / docker / github / ok / go）：英文直接当首选，中文留作备选 1。
+--      例外：若启用了双拼简拼混输且末尾单键正作为简拼声母参与整句（nova_qp_tail == ctx.input），不抢首位，改挂树备选。
+--   2. 整串命中英文词库、且本身也是合法双拼（如 make / time / demo）：中文照旧当首选，
+--      英文经 nova_tree_alts 挂进树状面板备选列（无需翻页即可选），同时在普通候选列表排第 2 位。
 --
 -- 首选是英文时，整串显示成一个块，空格上屏；中文首选留作这一块的备选（数字键选）。
 -- 只管从头开始的整串：输入里有用户选过的块时不出英文。大写开头的输入由 recognizer 整串留成英文，走不到这里。
@@ -23,6 +27,7 @@
 -- 开关 english（设置里的「中英混输」），默认开。
 
 local quanpin = require("nova_quanpin")
+local tree_alts = require("nova_tree_alts")
 
 -- 用户目录里的同名文件优先。en_custom.dict.yaml 不随安装包带，用户自己加词用。
 local DICTS = { "en_dicts/en.dict.yaml", "en_dicts/en_ext.dict.yaml", "en_dicts/en_custom.dict.yaml" }
@@ -621,6 +626,22 @@ local function build_mixed_tree(env, ctx, code, parts, upstream_tree)
     return table.concat(texts), table.concat(lines, "\n")
 end
 
+-- 双拼下的英文路由：返回 (pure_en, attach_alt)。
+-- 非法双拼（奇数长度或含非法双拼对）的英文词直接置顶；合法双拼的英文词不抢首位，挂进树备选。
+local function shuangpin_pick(ctx, word)
+    if not words[word] then return nil, false end
+    local lid = quanpin.active_layout and quanpin.active_layout(ctx) or "zrm"
+    local valid_sp = quanpin.sp_pair_to_zrm and quanpin.sp_pair_to_zrm(word, lid) ~= nil
+    if not valid_sp then
+        local tail_prop = ctx:get_property("nova_qp_tail") or ""
+        if tail_prop ~= "" and tail_prop == ctx.input then
+            return nil, true
+        end
+        return word, false
+    end
+    return nil, true
+end
+
 local function init(env)
     load_words()
     env.translator = Component.Translator(env.engine, "", "script_translator@translator")
@@ -654,8 +675,12 @@ local function func(input, env)
                 for rest in input:iter() do yield(rest) end
                 return
             end
-            local pure_en, mixed_parts
-            if is_quanpin then pure_en, mixed_parts = quanpin_pick(env, word, tree) end
+            local pure_en, mixed_parts, attach_alt
+            if is_quanpin then
+                pure_en, mixed_parts = quanpin_pick(env, word, tree)
+            else
+                pure_en, attach_alt = shuangpin_pick(ctx, word)
+            end
             if mixed_parts then
                 local top, new_tree = build_mixed_tree(env, ctx, code, mixed_parts, tree)
                 ctx:set_property("nova_tree", new_tree)
@@ -679,6 +704,17 @@ local function func(input, env)
                     if rest.text ~= pure_en then yield(rest) end
                 end
                 return
+            end
+            if attach_alt then
+                local ok, new_tree = pcall(tree_alts.inject_whole, tree, #code, { word }, {
+                    mount = "overview",
+                    position = "tail",
+                })
+                if ok and new_tree then
+                    ctx:set_property("nova_tree", new_tree)
+                elseif not ok then
+                    log.error("nova_english: " .. tostring(new_tree))
+                end
             end
             yield(cand)
         else

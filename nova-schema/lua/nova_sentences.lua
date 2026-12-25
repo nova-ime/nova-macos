@@ -2590,9 +2590,10 @@ local function func(input, env)
     learned.refresh()
     learned_apps.refresh()
     -- 换了 App、或按 App 记的学词变了：学到的词的先后可能不同，缓存一样要清。
+    dicts.sync(context)
     local learned_app = context:get_property("nova_lm_app") or ""
-    local learned_gen = learned.generation() .. "/" .. learned_apps.generation() .. "/" .. learned_app
-    if fuzzy_sig ~= env.fuzzy_sig or dicts.sync(context) or learned_gen ~= env.learned_gen then
+    local learned_gen = learned.generation() .. "/" .. learned_apps.generation() .. "/" .. dicts.generation() .. "/" .. learned_app
+    if fuzzy_sig ~= env.fuzzy_sig or learned_gen ~= env.learned_gen then
         env.fuzzy_sig = fuzzy_sig
         env.learned_gen = learned_gen
         env.learned_app = learned_app

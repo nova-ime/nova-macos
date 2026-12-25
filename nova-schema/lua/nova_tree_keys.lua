@@ -29,6 +29,7 @@
 -- 学词分三层：这里在按键和上屏时组装事件记录（commit_event 等），nova_learn_policy 定学什么，nova_learn 去做。
 
 local hotkeys = require("nova_hotkeys")
+local dicts = require("nova_dicts")
 local learn = require("nova_learn")
 local policy = require("nova_learn_policy")
 local undo = require("nova_undo")
@@ -999,7 +1000,10 @@ local function delete_word(env, seg, blocks, focus)
     local event = delete_event(input, blocks, target)
     if not event then return end
     local result = learn.run(env, policy.decide(event, learn.state))
-    if result.cleared == 0 then return end
+    if result.cleared == 0 then
+        local code = policy.code_of(input, target.from, target.to)
+        if code == "" or not dicts.block(ctx, code, target.text) then return end
+    end
     -- 这一块重新解码，上面的换词记录和 [ 留下的部分作废。
     set_records(ctx, "nova_replaced", replaced_without(parse_records(ctx:get_property("nova_replaced")), target.from, target.to))
     set_records(ctx, "nova_shrunk", shrunk_without(input, parse_records(ctx:get_property("nova_shrunk")), target.from, target.to))
@@ -1035,17 +1039,25 @@ local function delete_list_candidate(env, seg)
     if from == 0 and to == #input then code = split_code(ctx, seg, cand.text) or code end
     if code == "" then return false end
     local is_nova_mem = cand.type == "nova_learned" or cand.type == "nova_pair"
-    if not is_nova_mem and not learn.state.learned(code, cand.text) then return false end
-    local actions = {
-        { op = "unlearn", code = code, text = cand.text },
-        { op = "unpair", code = code, text = cand.text },
-        { op = "drop_bounds_of", code = code, text = cand.text },
-    }
-    local result = learn.run(env, actions)
-    if result.cleared == 0 then return false end
-    ctx:set_property("nova_flush", "1")
-    ctx:refresh_non_confirmed_composition()
-    return true
+    if is_nova_mem or learn.state.learned(code, cand.text) then
+        local actions = {
+            { op = "unlearn", code = code, text = cand.text },
+            { op = "unpair", code = code, text = cand.text },
+            { op = "drop_bounds_of", code = code, text = cand.text },
+        }
+        local result = learn.run(env, actions)
+        if result.cleared > 0 then
+            ctx:set_property("nova_flush", "1")
+            ctx:refresh_non_confirmed_composition()
+            return true
+        end
+    end
+    if dicts.block(ctx, code, cand.text) then
+        ctx:set_property("nova_flush", "1")
+        ctx:refresh_non_confirmed_composition()
+        return true
+    end
+    return false
 end
 
 -- 焦点块当前总页数：从 nova_tree 焦点行 flags 里的 p<cur>/<total> 读；有焦点行但无 p 标记时表示只有 1 页。

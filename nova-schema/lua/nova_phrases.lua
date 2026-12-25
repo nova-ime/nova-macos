@@ -1,12 +1,15 @@
--- nova_phrases -- 自定义短语和符号插件的候选。两种候选都以普通列表显示，不进词块树。
+-- nova_phrases -- 自定义短语和符号插件的候选。
 --
--- 自定义短语：用户目录下的 nova_phrases.txt，每行 `文字<Tab>编码`，和 Rime 的 custom_phrase.txt 同一格式
--- （第三列权重可有可无，这里不用）。整段输入正好等于某个编码时，短语排在第一位，后面照常是拼音的候选。
--- 编码只能是小写字母。文件改了不用重新部署：打字时最多每 2 秒看一次文件，内容变了就重读。
+-- 自定义短语：用户目录下的 nova_phrases.txt，每行 `文字<Tab>编码[<Tab>权重]`，和 Rime 的 custom_phrase.txt 同一格式。
+--   - 优先级：默认置顶（quality = 1000，适合邮箱/地址等快速输入）；
+--   - 用户可按条或全局降权：第 3 列写 `0` / `alt` / `low` 时，或在全局把 `nova_phrases_mode` 设为 `alt`
+--     （或开启选项 `phrases_alt`）时，短语不再抢占拼音首位，而是交由 nova_pairs_filter 经 nova_tree_alts
+--     挂入树面板备选列（同时在候选列表第 2 位起可见）。全局 `alt` 模式下，第 3 列显式写正数或 `top` 仍可单独置顶。
+--   - 编码只能是小写字母。文件改了不用重新部署：打字时最多每 2 秒看一次文件，内容变了就重读。
 --
 -- 符号插件（type: punct）：每个插件的 symbols.yaml 里 `/分类名: [...]`，按插件设置 lead 用 o 或 / 引导，
 -- 如 ofh、/fh。日期时间（orq、osj、oxq）、符号表、表情（obq）在 1.0.6 起都是插件，本体不再内置。
--- o 后面除了 o、u 都不成音节，不会和打字冲突；分类名以 o、u 开头的因此不收。
+-- 符号插件始终置顶。o 后面除了 o、u 都不成音节，不会和打字冲突；分类名以 o、u 开头的因此不收。
 
 local ok_en, english = pcall(require, "nova_english")
 if not ok_en then english = nil end
@@ -28,7 +31,21 @@ local function chinese_number(n)
     return (tens > 1 and DIGITS[tens] or "") .. "十" .. (ones > 0 and DIGITS[ones] or "")
 end
 
--- { [编码] = { 文字, ... } }，同一编码按文件里的先后排。
+-- 解析第 3 列权重/模式：nil = 跟随全局；"alt" = 降权挂树备选；"top" = 显式置顶。
+local function parse_priority(rest)
+    if not rest or rest == "" then return nil end
+    local col = rest:match("^\t([^\t\r\n]+)")
+    if not col then return nil end
+    local v = col:match("^%s*(.-)%s*$"):lower()
+    if v == "" then return nil end
+    if v == "0" or v == "alt" or v == "low" then return "alt" end
+    if v == "top" or v == "high" then return "top" end
+    local num = tonumber(v)
+    if num then return num <= 0 and "alt" or "top" end
+    return nil
+end
+
+-- { [编码] = { { text = 文字, mode = nil|"top"|"alt" }, ... } }，同一编码按文件里的先后排。
 local function parse_phrases(content)
     local phrases = {}
     for line in content:gmatch("[^\r\n]+") do
@@ -38,39 +55,50 @@ local function parse_phrases(content)
             if text and (rest == "" or rest:match("^%s")) then
                 local list = phrases[code]
                 if not list then list = {}; phrases[code] = list end
-                list[#list + 1] = text
+                list[#list + 1] = { text = text, mode = parse_priority(rest) }
             end
         end
     end
     return phrases
 end
 
-local function load_phrases(env)
+local SHARED_USER = { path = nil, checked = nil, content = nil, phrases = {} }
+local SHARED_PLUGINS = { stamp = nil, phrases = {} }
+
+local function load_shared_user_phrases(ctx)
+    local path = rime_api.get_user_data_dir() .. "/" .. PHRASE_FILE
     local now = os.time()
-    local ctx = env.engine and env.engine.context
     local force = ctx and (ctx:get_property("nova_phrases_reload") or "") ~= ""
     if force then ctx:set_property("nova_phrases_reload", "") end
-    if not force and env.checked and now - env.checked < CHECK_SECONDS then return end
-    env.checked = now
-    local file = io.open(env.path, "r")
+    if SHARED_USER.path ~= path then
+        SHARED_USER.path = path
+        SHARED_USER.checked = nil
+        SHARED_USER.content = nil
+        force = true
+    end
+    if not force and SHARED_USER.checked and now - SHARED_USER.checked < CHECK_SECONDS then
+        return SHARED_USER.phrases
+    end
+    SHARED_USER.checked = now
+    local file = io.open(path, "r")
     local content = file and file:read("a") or ""
     if file then file:close() end
     content = content:gsub("^\xef\xbb\xbf", "")
-    if content == env.content then return end
-    env.content = content
-    env.phrases = parse_phrases(content)
+    if content == SHARED_USER.content then return SHARED_USER.phrases end
+    SHARED_USER.content = content
+    SHARED_USER.phrases = parse_phrases(content)
+    return SHARED_USER.phrases
 end
 
-local function load_plugin_phrases(env)
-    local ctx = env.engine and env.engine.context
-    if not ctx then return end
+local function load_shared_plugin_phrases(ctx)
+    if not ctx then return {} end
     local dirs = ctx:get_property("nova_phrases_dirs") or ""
     local gen = ctx:get_property("nova_plugins_gen") or ""
     local stamp = gen .. "\n" .. dirs
-    if stamp == env.plugin_stamp then return end
-    env.plugin_stamp = stamp
-    env.plugin_phrases = {}
-    if dirs == "" then return end
+    if stamp == SHARED_PLUGINS.stamp then return SHARED_PLUGINS.phrases end
+    SHARED_PLUGINS.stamp = stamp
+    SHARED_PLUGINS.phrases = {}
+    if dirs == "" then return SHARED_PLUGINS.phrases end
     for dir in dirs:gmatch("[^\r\n]+") do
         if dir ~= "" then
             local file = io.open(dir .. "phrases.tsv", "r")
@@ -79,15 +107,49 @@ local function load_plugin_phrases(env)
                 file:close()
                 content = content:gsub("^\xef\xbb\xbf", "")
                 for code, list in pairs(parse_phrases(content)) do
-                    local dst = env.plugin_phrases[code]
-                    if not dst then dst = {}; env.plugin_phrases[code] = dst end
-                    for _, text in ipairs(list) do
-                        dst[#dst + 1] = text
+                    local dst = SHARED_PLUGINS.phrases[code]
+                    if not dst then dst = {}; SHARED_PLUGINS.phrases[code] = dst end
+                    for _, item in ipairs(list) do
+                        dst[#dst + 1] = item
                     end
                 end
             end
         end
     end
+    return SHARED_PLUGINS.phrases
+end
+
+local function global_alt_mode(ctx)
+    if not ctx then return false end
+    if ctx.get_property and (ctx:get_property("nova_phrases_mode") or "") == "alt" then return true end
+    if ctx.get_option and ctx:get_option("phrases_alt") then return true end
+    return false
+end
+
+local function effective_mode(entry, default_alt)
+    if entry.mode then return entry.mode end
+    return default_alt and "alt" or "top"
+end
+
+local function filter_entries(list, want_mode, default_alt)
+    if not list or #list == 0 then return {} end
+    local out = {}
+    for _, item in ipairs(list) do
+        if effective_mode(item, default_alt) == want_mode then
+            out[#out + 1] = item.text
+        end
+    end
+    return out
+end
+
+local function load_phrases(env)
+    local ctx = env.engine and env.engine.context
+    env.phrases = load_shared_user_phrases(ctx)
+end
+
+local function load_plugin_phrases(env)
+    local ctx = env.engine and env.engine.context
+    env.plugin_phrases = load_shared_plugin_phrases(ctx)
 end
 
 -- 支持动态模板占位符（供用户自定义短语和 phrase 插件自定义日期/时间/星期格式）：
@@ -335,7 +397,36 @@ local function func(input, seg, env)
        and english.has(input) then
         plugin_syms = {}
     end
-    yield_texts({ env.phrases[input] or {}, env.plugin_phrases[input] or {}, plugin_syms }, seg, 1000)
+    local default_alt = global_alt_mode(ctx)
+    local top_user = filter_entries(env.phrases[input], "top", default_alt)
+    local top_plugin = filter_entries(env.plugin_phrases[input], "top", default_alt)
+    yield_texts({ top_user, top_plugin, plugin_syms }, seg, 1000)
+end
+
+-- 给 nova_pairs_filter（统一树备选管线）用：返回当前编码下降权为 "alt" 的短语文本列表（已展开模板并去重）。
+local function alt_matches(ctx, raw_input)
+    if not raw_input or raw_input == "" or not raw_input:match("^[a-z]+$") then return nil end
+    local user_map = load_shared_user_phrases(ctx)
+    local plugin_map = load_shared_plugin_phrases(ctx)
+    local ulist, plist = user_map[raw_input], plugin_map[raw_input]
+    if not ulist and not plist then return nil end
+    local default_alt = global_alt_mode(ctx)
+    local now = os.time()
+    local out, seen = {}, {}
+    for _, src in ipairs({ ulist, plist }) do
+        if src then
+            for _, item in ipairs(src) do
+                if effective_mode(item, default_alt) == "alt" then
+                    local text = expand_template(item.text, now)
+                    if not seen[text] then
+                        seen[text] = true
+                        out[#out + 1] = text
+                    end
+                end
+            end
+        end
+    end
+    return #out > 0 and out or nil
 end
 
 -- 给 nova_symbol_lead 用：当前启用的插件里选了 / 引导的分类名集合（{ fh = true, ... }），没有就是空表。
@@ -348,4 +439,10 @@ local function is_symbol_code(ctx, code)
     return code:sub(1, 1) == "o" and load_shared_symbols(ctx).codes[code] ~= nil
 end
 
-return { init = init, func = func, slash_categories = slash_categories, is_symbol_code = is_symbol_code }
+return {
+    init = init,
+    func = func,
+    slash_categories = slash_categories,
+    is_symbol_code = is_symbol_code,
+    alt_matches = alt_matches,
+}

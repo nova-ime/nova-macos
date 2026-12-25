@@ -182,4 +182,78 @@ do
     n = n + 1
 end
 
+-- 双拼（小鹤 flypy / 自然码 zrm）中英混输回归：
+--   1. 非法双拼的英文词（奇数长度或含非法音节对，如 python/hello/docker/github/ok/go）直接置顶进树；
+--   2. 合法双拼的英文词（如 make/time/data）中文照旧首选，英文经 nova_tree_alts 挂树备选（不藏 PageDown）；
+--   3. sp-mixed 末尾单键简拼（nova_qp_tail == ctx.input）时不抢首位，改为挂树备选。
+do
+    local orig_shared = rime_api.get_shared_data_dir
+    rime_api.get_shared_data_dir = function() return "." end
+    local function run_sp(layout, raw, zrm_code, tree, extra_props)
+        context.options = { english = true, [layout] = true }
+        context.input = zrm_code
+        seg = { _start = 0, _end = #zrm_code, has_tag = function(_, tag) return tag == "abc" end }
+        local props = {
+            nova_qp_raw = (layout == "zrm" and "" or raw),
+            nova_tree = tree,
+            nova_layout = layout,
+            nova_layout_dir = "plugins/" .. layout .. "/",
+        }
+        for k, v in pairs(extra_props or {}) do props[k] = v end
+        context.properties = props
+        local candidates = {}
+        yield = function(c) candidates[#candidates + 1] = c end
+        english.func(stream({ Candidate("sentence", 0, #zrm_code, "中文首选") }), env)
+        n = n + 1
+        return candidates, context.properties.nova_tree
+    end
+
+    -- 小鹤双拼：python / hello / docker / github / ok / api / css / html 均非完整合法小鹤双拼 -> 英文直接置顶
+    for _, w in ipairs({ "python", "hello", "docker", "github", "ok", "api", "css", "html" }) do
+        local cands, new_tree = run_sp("flypy", w, w, "0a0\t0\t" .. #w .. "\t" .. w .. "\t中文首选\31")
+        assert(cands[1].text == w, "flypy illegal-sp should promote " .. w .. ", got " .. cands[1].text)
+        assert(cands[2] and cands[2].text == "中文首选", "flypy promoted " .. w .. " keeps Chinese as #2")
+        assert(new_tree:find("^0ea0\t0\t" .. #w .. "\t", 1) ~= nil, "flypy promoted " .. w .. " writes english_tree")
+    end
+
+    -- 小鹤双拼：make（ma+ke）、go（guo）均是合法小鹤双拼 -> 中文保持首选，英文挂进树备选且立即可见
+    do
+        local cands, new_tree = run_sp("flypy", "make", "make", "0a0\t0\t4\tmake\t马克\31")
+        assert(cands[1].text == "中文首选", "flypy legal-sp make keeps Chinese #1")
+        assert(cands[2] and cands[2].text == "make", "flypy legal-sp make is #2 in menu")
+        assert(new_tree:find("0oa0\t0\t4\tmake\t马克\31\tmake\31\0314\0310", 1, true) ~= nil,
+               "flypy legal-sp make mounted in tree overview: " .. tostring(new_tree))
+        local cands_go, tree_go = run_sp("flypy", "go", "go", "0a0\t0\t2\tgo\t过\31")
+        assert(cands_go[1].text == "中文首选", "flypy legal-sp go (guo) keeps Chinese #1")
+        assert(tree_go:find("0oa0\t0\t2\tgo\t过\31\tgo\31\0312\0310", 1, true) ~= nil,
+               "flypy legal-sp go mounted in tree overview")
+    end
+
+    -- 小鹤双拼多块树已有 o 块（第 2 块）：英文挂到已有 o 块，保持单列
+    do
+        local tree = "0a0\t0\t2\tma\t吗\31\n0oa0\t2\t4\tke\t可\31\t克\31\0314"
+        local cands, new_tree = run_sp("flypy", "make", "make", tree)
+        assert(cands[1].text == "中文首选", "flypy multi-block make keeps Chinese #1")
+        local l1, l2 = new_tree:match("^([^\n]+)\n([^\n]+)$")
+        assert(l1 == "0a0\t0\t2\tma\t吗\31", "block 1 untouched")
+        assert(l2:find("make\31\0314\0310", 1, true) ~= nil, "make mounted on existing o block 2")
+    end
+
+    -- sp-mixed 末尾单键简拼（nova_qp_tail == ctx.input）：不抢首位，改为挂树备选
+    do
+        local cands, new_tree = run_sp("flypy", "buy", "buyV", "0a0\t0\t4\tbuyV\t不要\31", { nova_qp_tail = "buyV" })
+        assert(cands[1].text == "中文首选", "sp-mixed tail buy must not hijack #1")
+        assert(new_tree:find("buy\31\0314\0310", 1, true) ~= nil, "sp-mixed tail buy still visible in tree alts")
+    end
+
+    -- 自然码双拼同样生效：python 置顶，make 挂树备选
+    do
+        local cands1 = run_sp("zrm", "python", "python", "0a0\t0\t6\tpython\t中文首选\31")
+        assert(cands1[1].text == "python", "zrm illegal-sp python promoted")
+        local cands2, new_tree2 = run_sp("zrm", "make", "make", "0a0\t0\t4\tmake\t马克\31")
+        assert(cands2[1].text == "中文首选", "zrm legal-sp make keeps Chinese #1")
+        assert(new_tree2:find("make\31\0314\0310", 1, true) ~= nil, "zrm legal-sp make mounted in tree")
+    end
+end
+
 print("PASS " .. n .. " English routing/tree regression cases")
