@@ -4,6 +4,7 @@ on:
     tags:
       - '*'
       - '!v1.0.6.3-beta.8' # Native packages already verified; publish manually.
+      - '!v1.0.6.3-beta.13' # Native packages already verified; publish manually.
     branches:
       - master
   workflow_dispatch:
