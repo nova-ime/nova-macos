@@ -10,6 +10,8 @@
 --     在聚焦/单块备选与翻页列表可见，手选一次即写入当前 App 个人记忆按需提权。
 --   - 优先出词（true / boost）：手动开启，参与首句解码（适合个人小词库、专名/术语表，仍受主词库高频词保护）。
 
+local blocked = require("nova_dict_blocked")
+
 local M = {}
 
 local MAX_PER_CODE = 20
@@ -17,6 +19,7 @@ local MAX_WORD_SYLLABLES = 6  -- 与 nova_sentences.lua 一致；更长的词条
 local DEFAULT_WEIGHT = 100
 local py2zrm = nil
 local loaded_stamp = nil
+local generation = 0
 -- by_code[code] 紧凑存储：
 --   - 仅 1 条默认权重(100)的 fallback 词时直接存字符串 word（大词库 >90% 编码零 table 分配）；
 --   - 多条词 / 含 boost 词 / 非默认权重时存 { { word, weight, is_boost }, ... }（boost 在前、fallback 在后）。
@@ -117,32 +120,34 @@ local function load_dir(dir, uroot, merged)
                 end
                 if ok and n > 0 then
                     local key = table.concat(parts, "", 1, n)
-                    local weight = tonumber(w) or DEFAULT_WEIGHT
-                    local cur = merged[key]
-                    if cur == nil then
-                        if not is_boost and weight == DEFAULT_WEIGHT then
-                            merged[key] = word
-                        else
-                            merged[key] = { [word] = { weight, is_boost } }
-                        end
-                    elseif type(cur) == "string" then
-                        if cur == word then
-                            if is_boost or weight > DEFAULT_WEIGHT then
-                                merged[key] = { [word] = { math.max(weight, DEFAULT_WEIGHT), is_boost } }
+                    if not blocked.is_blocked(key, word) then
+                        local weight = tonumber(w) or DEFAULT_WEIGHT
+                        local cur = merged[key]
+                        if cur == nil then
+                            if not is_boost and weight == DEFAULT_WEIGHT then
+                                merged[key] = word
+                            else
+                                merged[key] = { [word] = { weight, is_boost } }
+                            end
+                        elseif type(cur) == "string" then
+                            if cur == word then
+                                if is_boost or weight > DEFAULT_WEIGHT then
+                                    merged[key] = { [word] = { math.max(weight, DEFAULT_WEIGHT), is_boost } }
+                                end
+                            else
+                                merged[key] = {
+                                    [cur] = { DEFAULT_WEIGHT, false },
+                                    [word] = { weight, is_boost },
+                                }
                             end
                         else
-                            merged[key] = {
-                                [cur] = { DEFAULT_WEIGHT, false },
-                                [word] = { weight, is_boost },
-                            }
-                        end
-                    else
-                        local entry = cur[word]
-                        if not entry then
-                            cur[word] = { weight, is_boost }
-                        else
-                            if weight > entry[1] then entry[1] = weight end
-                            if is_boost then entry[2] = true end
+                            local entry = cur[word]
+                            if not entry then
+                                cur[word] = { weight, is_boost }
+                            else
+                                if weight > entry[1] then entry[1] = weight end
+                                if is_boost then entry[2] = true end
+                            end
                         end
                     end
                 end
@@ -152,14 +157,16 @@ local function load_dir(dir, uroot, merged)
     f:close()
 end
 
--- 同步当前启用的词库插件；列表、用户目录或代数变化时重载并返回 true。
+-- 同步当前启用的词库插件；列表、屏蔽表、用户目录或代数变化时重载并返回 true。
 function M.sync(ctx)
+    blocked.refresh()
     local dirs = ctx:get_property("nova_dicts") or ""
     local gen = ctx:get_property("nova_plugins_gen") or ""
     local uroot = user_root_dir(ctx)
-    local stamp = gen .. "\n" .. (uroot or "") .. "\n" .. dirs
+    local stamp = gen .. "\n" .. tostring(blocked.generation()) .. "\n" .. (uroot or "") .. "\n" .. dirs
     if stamp == loaded_stamp then return false end
     loaded_stamp = stamp
+    generation = generation + 1
     by_code = {}
     boost_by_code = {}
     word_set = {}
@@ -302,6 +309,20 @@ function M.matches_fallback_tokens(tokens, max_len, from, to)
         end
     end
     return false
+end
+
+function M.generation()
+    return generation
+end
+
+-- 屏蔽当前词库插件中的指定「编码 + 词条」，写入 nova_dict_blocked.txt 并立即重载生效。
+-- 仅对当前已加载词库插件中存在的词条生效，不触碰内置主词库。
+function M.block(ctx, code, word)
+    if ctx then M.sync(ctx) end
+    if not M.has_entry(code, word) then return false end
+    if not blocked.block_code(code, word) then return false end
+    if ctx then M.sync(ctx) end
+    return true
 end
 
 M.MAX_WORD_SYLLABLES = MAX_WORD_SYLLABLES

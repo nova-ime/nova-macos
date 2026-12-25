@@ -8,6 +8,7 @@ local dicts = require("nova_dicts")
 local learned = require("nova_learned")
 local learned_apps = require("nova_learned_apps")
 local quanpin = require("nova_quanpin")
+local syllable = require("nova_syllables")
 local hotkeys = require("nova_hotkeys")
 
 local MAX_WORD_SYLLABLES = 6   -- 一次查询覆盖的最长词
@@ -37,7 +38,7 @@ local LEARNED_STEP = 0.001  -- 排第 2 位起的学到的词比原首选低这�
 local function has_aux(code)
     local pos = 1
     while pos <= #code do
-        local token = code:match("^[a-z][a-z][A-Z]?[A-Z]?", pos) or code:match("^[a-z]" .. WILDCARD, pos)
+        local token = syllable.token(code, pos)
         if token then
             if #token > 2 then return true end
             pos = pos + #token
@@ -108,7 +109,7 @@ end
 local function syllables(input, allow_partial, pend_len)
     local tokens, pos = {}, 1
     while pos <= #input do
-        local token = input:match("^[a-z][a-z][A-Z]?[A-Z]?", pos) or input:match("^[a-z]" .. WILDCARD, pos)
+        local token = syllable.token(input, pos)
         if not token then
             local pending = input:match("^[a-z]$", pos)
             -- 全拼的 1 字节末尾只能是待定音节，不需要等 nova_qp_pend 同步。
@@ -152,7 +153,7 @@ end
 local function code_tokens(code)
     local out, pos = {}, 1
     while pos <= #code do
-        local token = code:match("^[a-z][a-z][A-Z]?[A-Z]?", pos) or code:match("^[a-z]" .. WILDCARD, pos)
+        local token = syllable.token(code, pos)
         if token then
             out[#out + 1] = token
             pos = pos + #token
@@ -1323,6 +1324,17 @@ local function add_quanpin_span_splits(env, tokens, offsets, first, last, result
     local whole = (from == 0 and to == #seg_input)
     local total_added = 0
     for _, alt_zrm in ipairs(splits) do
+        -- 整段换读音（mian 拆成 mi'an，fang'an 改成 fan'gan）上屏时要按实际读音学。只旁记这次查到的词和编码，
+        -- 不写进 alt.code：那个字段会让选词变成改写输入、重新解码。
+        local reading
+        if whole and env.split_readings and alt_zrm ~= seg_input then
+            reading = env.split_readings[alt_zrm]
+            if not reading then
+                reading = { code = alt_zrm, words = {} }
+                env.split_readings[alt_zrm] = reading
+                table.insert(env.split_readings, reading)
+            end
+        end
         local want_chars = #alt_zrm // 2
         local added = 0
         for _, word in ipairs(raw_words(env, alt_zrm).list) do
@@ -1331,6 +1343,7 @@ local function add_quanpin_span_splits(env, tokens, offsets, first, last, result
                 seen[word[1]] = true
                 local rewrite = not whole and (seg_input:sub(1, from) .. alt_zrm .. seg_input:sub(to + 1)) or nil
                 result[#result + 1] = { text = word[1], to = to, code = rewrite }
+                if reading then reading.words[word[1]] = true end
                 added = added + 1
                 total_added = total_added + 1
             end
@@ -1638,15 +1651,16 @@ end
 local function focused_index(env, blocks, offsets, tokens, seg)
     local cursor = tonumber(env.engine.context:get_property("nova_cursor") or "")
     if not cursor then return nil end
-    cursor = math.max(cursor - seg._start - 1, 0)
+    local context = env.engine.context
+    local before = context:get_property("nova_jump_before") == context.input .. "|" .. tostring(cursor)
+    cursor = math.max(cursor - seg._start - (before and 0 or 1), 0)
     for i, block in ipairs(blocks) do
         for k = block.first, block.last do
             if cursor >= offsets[k] and cursor < offsets[k] + #tokens[k] then
                 -- 第三个返回值：光标正好在块末尾、又没有标成选中一个字（nova_char_at，见 nova_tree_keys 的 mark_char）
                 -- 时，选中的是整块，见 all_alternatives。
-                local context = env.engine.context
                 local by_char = context:get_property("nova_char_at") == context:get_property("nova_cursor") .. ":" .. context.input
-                return i, k, not by_char and cursor + 1 == offsets[block.last] + #tokens[block.last]
+                return i, k, not before and not by_char and cursor + 1 == offsets[block.last] + #tokens[block.last]
             end
         end
     end
@@ -1899,14 +1913,7 @@ local function top_text(blocks)
     return table.concat(parts)
 end
 
-local function token_offsets(tokens)
-    local offsets, at = {}, 0
-    for i, token in ipairs(tokens) do
-        offsets[i] = at
-        at = at + #token
-    end
-    return offsets
-end
+local token_offsets = syllable.offsets
 
 -- 打过去的词会跟着后面的字重新解码：没有自动冻结，不管占比多高、稳定了几个音节都一样，
 -- 这样前面写错的词能被后面的字改对。只有这几种不再动：
@@ -2117,6 +2124,36 @@ local function tree_input_key(context, seg)
     return seg._start .. ":" .. seg._end .. ":" .. context.input
 end
 
+-- 拆音词只复用学词的第 2 位备选通道（nova_pairs_filter 在模型之后执行）。
+-- 即使词典没有这个词，也能找回用分隔符或辅助码选过的写法。同一写法有多种读音时只认第一次命中。
+local function publish_split_readings(env, context, learned_alts)
+    local lines, seen, count = {}, {}, 0
+    for _, reading in ipairs(env.split_readings) do
+        local code = reading.code
+        for _, entry in ipairs(learned.lookup(code) or {}) do
+            if count >= 2 then break end
+            local text = entry.text
+            if not seen[text] and not entry.rejected and not learned_apps.rejected(env.learned_app, code, text) then
+                if learned_alts == "" then learned_alts = context.input end
+                learned_alts = learned_alts .. "\t" .. text
+                reading.words[text] = true
+                count = count + 1
+            end
+        end
+        local marked = syllable.mark_pairs(code)
+        for text in pairs(reading.words) do
+            if not seen[text] then
+                lines[#lines + 1] = marked .. "\t" .. text
+                seen[text] = true
+            end
+        end
+    end
+    if #lines > 0 then
+        context:set_property("nova_qp_split_codes", context.input .. "\t" .. env.qp_raw .. "\n" .. table.concat(lines, "\n"))
+    end
+    return learned_alts
+end
+
 local function tree_input_start(value)
     if not value or value == "" then return nil end
     local s = value:match("^(%d+):%d+:")
@@ -2194,9 +2231,6 @@ local function build_tree(env, tokens, seg, cand, stop, partial)
         local order = learned_order(env, tokens, 1, #tokens)
         if order then learned_alts = context.input .. "\t" .. table.concat(order, "\t") end
     end
-    if (context:get_property("nova_learned_order") or "") ~= learned_alts then
-        context:set_property("nova_learned_order", learned_alts)
-    end
     -- 树原样保留时（输入没变、只多了半个音节）分组也不变。
     if not same_input and stop == seg._end then
         local groups = {}
@@ -2218,6 +2252,7 @@ local function build_tree(env, tokens, seg, cand, stop, partial)
                 if offsets[block.first] == rel then
                     local k = char == "c" and block.first or block.last
                     local cursor = tostring(seg._start + offsets[k] + #tokens[k])
+                    context:set_property("nova_jump_before", "")
                     context:set_property("nova_cursor", cursor)
                     if k < block.last then context:set_property("nova_char_at", cursor .. ":" .. context.input) end
                     break
@@ -2228,8 +2263,16 @@ local function build_tree(env, tokens, seg, cand, stop, partial)
     local focus, cursor_syllable, whole = focused_index(env, blocks, offsets, tokens, seg)
     -- 没打完的音节不算稳定，只在完成音节时加一。
     local grew = not same_input and not partial and stop == seg._end and not tail_guess
+    env.split_readings = env.is_quanpin and seg._start == 0 and stop == #context.input and not partial
+        and #tokens <= 4 and input:match("^[a-z]+$") and env.qp_raw:match("^[a-z]+$") and {} or nil
     local tree = serialize(env, blocks, tokens, offsets, focus, block_ages(previous, grew and 1 or 0),
                            cursor_syllable, partial, whole)
+    if env.split_readings and #env.split_readings > 0 then
+        learned_alts = publish_split_readings(env, context, learned_alts)
+    end
+    if (context:get_property("nova_learned_order") or "") ~= learned_alts then
+        context:set_property("nova_learned_order", learned_alts)
+    end
     if not (next(pins) or env.tree_debug or top_text(blocks) ~= cand.text) then return tree end
     -- 待定音节也算在候选里，空格直接上屏补全结果。
     local replacement = Candidate("sentence", seg._start, stop, top_text(blocks), env.tree_debug and tree or "")
@@ -2453,6 +2496,9 @@ end
 
 local function func(input, env)
     local context = env.engine.context
+    if (context:get_property("nova_qp_split_codes") or "") ~= "" then
+        context:set_property("nova_qp_split_codes", "")
+    end
     if context:get_property("nova_layout_type") == "table" then
         for cand in input:iter() do yield(cand) end
         return
@@ -2469,7 +2515,8 @@ local function func(input, env)
     local tokens, pending, partial
     -- 只有拼音段出树。日期（orq、osj、oxq）这类由 recognizer 认出的段仍带 abc 标签，需排除 date。
     if seg and seg:has_tag("abc") and not seg:has_tag("date") then
-        tokens, pending, partial = syllables(context.input:sub(seg._start + 1, seg._end), false, nil)
+        tokens = syllable.tokens(context:get_property("nova_qp_syllables"), env.seg_input)
+        if not tokens then tokens, pending, partial = syllables(env.seg_input, false, nil) end
     end
     local stop = seg and (partial and seg._end or seg._end - #(pending or ""))
     -- 模糊音/补全变体：全拼由 nova_quanpin 写入 nova_qp_alt（含待定音节补全），
@@ -2492,9 +2539,10 @@ local function func(input, env)
     learned.refresh()
     learned_apps.refresh()
     -- 换了 App、或按 App 记的学词变了：学到的词的先后可能不同，缓存一样要清。
+    dicts.sync(context)
     local learned_app = context:get_property("nova_lm_app") or ""
-    local learned_gen = learned.generation() .. "/" .. learned_apps.generation() .. "/" .. learned_app
-    if fuzzy_sig ~= env.fuzzy_sig or dicts.sync(context) or learned_gen ~= env.learned_gen then
+    local learned_gen = learned.generation() .. "/" .. learned_apps.generation() .. "/" .. dicts.generation() .. "/" .. learned_app
+    if fuzzy_sig ~= env.fuzzy_sig or learned_gen ~= env.learned_gen then
         env.fuzzy_sig = fuzzy_sig
         env.learned_gen = learned_gen
         env.learned_app = learned_app
