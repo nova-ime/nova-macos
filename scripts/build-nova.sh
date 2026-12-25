@@ -176,6 +176,7 @@ if [ -f "$PLUG" ]; then
     fi
     echo "已放入纯 ANE GPT-2 插件（无 ggml / libomp 依赖）。"
   fi
+  scripts/build-voice-app.sh "$APP"
   codesign --force --sign - --entitlements resources/Squirrel.entitlements "$APP"
 fi
 # 增量构建不清 app：在本机跑过的测试会在 Contents/MacOS/ 下留个人记忆（nova_lm/personal_memory*.tsv），
@@ -200,6 +201,10 @@ for f in "$APP"/Contents/Frameworks/rime-plugins/*.dylib \
 done
 codesign --force --timestamp --options runtime --sign "$IDENTITY" "$APP/Contents/Helpers/NovaGuide.app"
 codesign --force --timestamp --options runtime --sign "$IDENTITY" "$APP/Contents/Helpers/NovaPlugins.app"
+if [ -d "$APP/Contents/Helpers/NovaVoice.app" ]; then
+  codesign --force --timestamp --options runtime --sign "$IDENTITY" "$APP/Contents/Helpers/NovaVoice.app/Contents/MacOS/NovaVoiceEngine"
+  codesign --force --timestamp --options runtime --sign "$IDENTITY" "$APP/Contents/Helpers/NovaVoice.app"
+fi
 codesign --force --timestamp --options runtime \
   --entitlements resources/Squirrel.entitlements --sign "$IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"

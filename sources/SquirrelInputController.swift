@@ -40,6 +40,9 @@ final class SquirrelInputController: IMKInputController {
   private var leftShiftUsed = false
   // 大写锁定开着时单按 Shift 关大写、切中文（设置里打开，NovaCapsShift.swift）。
   private var capsShiftTap = CapsShiftTap()
+  // 当前焦点输入控制器，用于接收独立语音进程 NovaVoice.app 的上屏文本。
+  private static weak var activeVoiceController: SquirrelInputController?
+  private var voiceHoldActive = false
   // 光标前真实上文同步状态：仅在非组字态的首键起手时按需向宿主查询一次，敲键途中零 IPC 开销。
   private var needsSurroundingSync = true
   private var hadExternalEdit = false
@@ -138,6 +141,33 @@ final class SquirrelInputController: IMKInputController {
 
     switch event.type {
     case .flagsChanged:
+      // 离线语音输入：按住设定修饰键（默认 Fn）开始听写，松开上屏。
+      if NovaOptions.voiceEnabled && NovaVoiceLauncher.isInstalled {
+        let spec = NovaOptions.voiceHotkeySpec
+        let otherMods = modifiers.subtracting([spec.flag, .capsLock, .numericPad])
+        if event.keyCode == spec.keyCode {
+          let isDown = modifiers.contains(spec.flag)
+          if isDown && otherMods.isEmpty && !voiceHoldActive {
+            voiceHoldActive = true
+            Self.activeVoiceController = self
+            NovaVoiceLauncher.onCommit = { text in
+              Self.activeVoiceController?.commit(string: text)
+            }
+            NovaVoiceLauncher.startRecording()
+            lastModifiers = modifiers
+            return true
+          } else if !isDown && voiceHoldActive {
+            voiceHoldActive = false
+            NovaVoiceLauncher.stopRecording()
+            lastModifiers = modifiers
+            return true
+          }
+        } else if voiceHoldActive {
+          // 按住了其他组合键，取消本次语音听写。
+          voiceHoldActive = false
+          NovaVoiceLauncher.cancelRecording()
+        }
+      }
       if lastModifiers == modifiers {
         handled = true
         break
@@ -218,6 +248,13 @@ final class SquirrelInputController: IMKInputController {
       rimeUpdate()
 
     case .keyDown:
+      if voiceHoldActive || NovaVoiceLauncher.isRecording {
+        if event.keyCode == 53 {  // Esc 取消语音
+          voiceHoldActive = false
+          NovaVoiceLauncher.cancelRecording()
+          return true
+        }
+      }
       capsShiftTap.keyDown()
       if leftShiftTime != nil {
         leftShiftUsed = true

@@ -87,6 +87,7 @@
 		D7C5A0022F27000100C0AA01 /* NovaCapsShift.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7C5A0012F27000100C0AA01 /* NovaCapsShift.swift */; };
 		E1A6D0022F30000100C0BB01 /* NovaGuideLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A6D0012F30000100C0BB01 /* NovaGuideLauncher.swift */; };
 		E1A6D0042F30000100C0BB02 /* NovaPluginsLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A6D0032F30000100C0BB02 /* NovaPluginsLauncher.swift */; };
+		E1A6D0062F30000100C0BB02 /* NovaVoiceLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A6D0052F30000100C0BB02 /* NovaVoiceLauncher.swift */; };
 		D7C5A0E22F27000100C0AA01 /* NovaLogExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7C5A0E12F27000100C0AA01 /* NovaLogExport.swift */; };
 		D7C5A0042F27000100C0AA01 /* NovaFrontendOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7C5A0032F27000100C0AA01 /* NovaFrontendOptions.swift */; };
 		B397712B2BEE4C160093A49B /* NovaPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B397712A2BEE4C160093A49B /* NovaPanel.swift */; };
@@ -307,6 +308,7 @@
 		D7C5A0012F27000100C0AA01 /* NovaCapsShift.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NovaCapsShift.swift; path = sources/NovaCapsShift.swift; sourceTree = "<group>"; };
 		E1A6D0012F30000100C0BB01 /* NovaGuideLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NovaGuideLauncher.swift; path = sources/NovaGuideLauncher.swift; sourceTree = "<group>"; };
 		E1A6D0032F30000100C0BB02 /* NovaPluginsLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NovaPluginsLauncher.swift; path = sources/NovaPluginsLauncher.swift; sourceTree = "<group>"; };
+		E1A6D0052F30000100C0BB02 /* NovaVoiceLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NovaVoiceLauncher.swift; path = sources/NovaVoiceLauncher.swift; sourceTree = "<group>"; };
 		D7C5A0E12F27000100C0AA01 /* NovaLogExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NovaLogExport.swift; path = sources/NovaLogExport.swift; sourceTree = "<group>"; };
 		D7C5A0032F27000100C0AA01 /* NovaFrontendOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NovaFrontendOptions.swift; path = sources/NovaFrontendOptions.swift; sourceTree = "<group>"; };
 		B3A1C0032F00000100A1C001 /* NovaAuxDict.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NovaAuxDict.swift; path = sources/NovaAuxDict.swift; sourceTree = "<group>"; };
@@ -363,6 +365,7 @@
 				D7C5A0012F27000100C0AA01 /* NovaCapsShift.swift */,
 				E1A6D0012F30000100C0BB01 /* NovaGuideLauncher.swift */,
 				E1A6D0032F30000100C0BB02 /* NovaPluginsLauncher.swift */,
+				E1A6D0052F30000100C0BB02 /* NovaVoiceLauncher.swift */,
 				D7C5A0E12F27000100C0AA01 /* NovaLogExport.swift */,
 				D7C5A0032F27000100C0AA01 /* NovaFrontendOptions.swift */,
 				B3A1C0072F00000100A1C001 /* NovaTheme.swift */,
@@ -644,6 +647,7 @@
 				D7C5A0022F27000100C0AA01 /* NovaCapsShift.swift in Sources */,
 				E1A6D0022F30000100C0BB01 /* NovaGuideLauncher.swift in Sources */,
 				E1A6D0042F30000100C0BB02 /* NovaPluginsLauncher.swift in Sources */,
+				E1A6D0062F30000100C0BB02 /* NovaVoiceLauncher.swift in Sources */,
 				D7C5A0E22F27000100C0AA01 /* NovaLogExport.swift in Sources */,
 				D7C5A0042F27000100C0AA01 /* NovaFrontendOptions.swift in Sources */,
 				A10E00020000000000000000 /* model.cc in Sources */,

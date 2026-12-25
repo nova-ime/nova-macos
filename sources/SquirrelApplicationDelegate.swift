@@ -255,6 +255,8 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, UNUser
     NovaGuideLauncher.observe()
     // 插件中心（NovaPlugins.app）发来的：导入、卸载、开关或插件设置变化。
     NovaPluginsLauncher.observe()
+    // 语音伴侣（NovaVoice.app）发来的：离线识别完成上屏。
+    NovaVoiceLauncher.observe()
   }
 
   @objc func quitRequested(_: Notification) {

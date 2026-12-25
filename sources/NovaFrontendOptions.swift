@@ -29,6 +29,57 @@ extension NovaOptions {
     set { UserDefaults.standard.set(newValue, forKey: capsShiftKey) }
   }
 
+  // 离线语音输入（独立伴侣进程 NovaVoice.app，见 NovaVoiceLauncher.swift）
+  private static let voiceEnabledKey = "NovaVoiceEnabled"
+  private static let voiceHotkeyKey = "NovaVoiceHotkey"
+  private static let voiceUseLearnedKey = "NovaVoiceUseLearned"
+  private static let voicePolishKey = "NovaVoicePolish"
+
+  static let voiceHotkeys: [(id: String, name: String, keyCode: UInt16, flag: NSEvent.ModifierFlags)] = [
+    ("fn", "按住 Fn 说话（默认）", 63, .function),
+    ("right_option", "按住右 Option 说话", 61, .option),
+    ("right_command", "按住右 Command 说话", 54, .command),
+  ]
+
+  static var voiceEnabled: Bool {
+    get { UserDefaults.standard.bool(forKey: voiceEnabledKey) }
+    set {
+      UserDefaults.standard.set(newValue, forKey: voiceEnabledKey)
+      NotificationCenter.default.post(name: changed, object: nil)
+    }
+  }
+
+  static var voiceHotkey: String {
+    get {
+      let saved = UserDefaults.standard.string(forKey: voiceHotkeyKey) ?? ""
+      return voiceHotkeys.contains { $0.id == saved } ? saved : voiceHotkeys[0].id
+    }
+    set {
+      UserDefaults.standard.set(newValue, forKey: voiceHotkeyKey)
+      NotificationCenter.default.post(name: changed, object: nil)
+    }
+  }
+
+  static var voiceHotkeySpec: (id: String, name: String, keyCode: UInt16, flag: NSEvent.ModifierFlags) {
+    voiceHotkeys.first { $0.id == voiceHotkey } ?? voiceHotkeys[0]
+  }
+
+  static var voiceUseLearned: Bool {
+    get { UserDefaults.standard.object(forKey: voiceUseLearnedKey) == nil ? true : UserDefaults.standard.bool(forKey: voiceUseLearnedKey) }
+    set {
+      UserDefaults.standard.set(newValue, forKey: voiceUseLearnedKey)
+      NotificationCenter.default.post(name: changed, object: nil)
+    }
+  }
+
+  static var voicePolish: Bool {
+    get { UserDefaults.standard.object(forKey: voicePolishKey) == nil ? true : UserDefaults.standard.bool(forKey: voicePolishKey) }
+    set {
+      UserDefaults.standard.set(newValue, forKey: voicePolishKey)
+      NotificationCenter.default.post(name: changed, object: nil)
+    }
+  }
+
   // 整句输入风格，设给会话属性 nova_lm_input_style（nova-lm/nova_lm.cc 每一键读）。没设过时是「一边输一边选」。
   // 设置里只显示名字，点「说明」才展开优点、缺点。
   static let inputStyles: [(id: String, name: String, pros: String, cons: String)] = [
