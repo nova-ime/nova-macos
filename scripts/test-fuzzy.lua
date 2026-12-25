@@ -145,7 +145,12 @@ for _, mixed in ipairs({false, true}) do
     check(fly("dz", nasal, mixed) == T.code.dou, "dz: dou")
     check(fly("qb", nasal, mixed) == T.code.qin, "qb: qin")
 end
-check(fly("db", nil) == "db" and fly("db", {["n-l"]=true}) == "db", "db: off")
+-- 模糊音关着时非法键对是打错键：编码两个字母宽、自然码里也不成立（原样的 db 在自然码里是 dou），解码停在这里标橙。
+for _, groups in ipairs({ false, { ["n-l"] = true } }) do
+    local code = fly("db", groups or nil)
+    check(#code == 2 and not T.inv[code], "db: off → " .. code)
+    check(fly("wodbvege", groups or nil) == T.code.wo .. code .. T.code.zhe .. T.code.ge, "db: 后面的配对不错位")
+end
 check(fly("dbA", nasal) == fly("dbA", nil), "db: aux")
 
 print(string.format("PASS %d built-in fuzzy checks", n))

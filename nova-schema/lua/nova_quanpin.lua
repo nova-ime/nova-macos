@@ -424,7 +424,8 @@ local function load_table()
                 add(before .. nb .. ch .. after, s, "d")    -- 多按一个邻键（在前）
                 add(before .. ch .. nb .. after, s, "d")    -- 多按一个邻键（在后）
             end
-            add(before .. ch .. ch .. after, s, "r")        -- 重复按了一下
+            -- 重复按了一下。开头的声母重复（ggu）不放轻：英文生词也长这样（gguf），会被拆成中文。
+            add(before .. ch .. ch .. after, s, k == 1 and "d" or "r")
             if ch:find("[aeiou]") then                      -- 元音打混
                 for vowel in ("aeiou"):gmatch(".") do
                     if vowel ~= ch then add(before .. vowel .. after, s, "v") end
