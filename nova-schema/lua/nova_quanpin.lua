@@ -93,6 +93,8 @@ for _, list in ipairs({ FUZZY_INITIALS, FUZZY_FINALS }) do
 end
 -- 参考 nova_sentences 的 FUZZY_COST，单位和 log(quality) 一样；合并规则数越多罚得越重。
 local FUZZY_ALT_COST = 2.5
+-- 和 nova_sentences 的同名常量一致：罚分 × 它 = 词频上扣的 log 值。
+local FUZZY_PROB_SCALE = 0.4
 -- 待定音节猜了一个完整音节后，其余高频补全的罚分（第 2 名起）。
 local PEND_ALT_COST = 1.0
 local PREFIX_SYLS = 8
@@ -111,6 +113,14 @@ local FUZZY_SUFFIX_BONUS = 2.0
 -- 评测（gold.tsv 1898 句，整句切分）：拼对的切分不变、零误纠；全打简拼 99.2% 不变；
 -- 全拼夹一个简拼 97.3% -> 96.9%；末尾以外打错一个键的整句纠回约 45%（颠倒、按到邻键纠得最多）。
 local CORRECT = -22.0
+-- 一种错拼可能是好几个音节打错的（hoo：hao、hou、huo），都留着：切分时按上下文（音节二元词频）选，
+-- 没选中的作为备选交给整句解码和语言模型，见 unit_alternates。KIND 是各种打错法在 CORRECT 上另加的分：
+-- s 相邻两键颠倒、r 同一个键按了两下、n 按到邻键、i 漏一键、d 多按一个邻键、v 元音打混（a o e i u 之间，不相邻也算）。
+-- 按类型分开调：整体放轻到 -19，全拼夹一个简拼的切分会从 96% 掉到 81%；颠倒、重复键很少和简拼混淆，可以轻得多。
+local FIX_KIND = { s = 3.0, r = 2.0, n = 1.5, i = 0.5, d = 0, v = -1.0 }
+local FIX_KEEP = 8           -- 一种错拼最多留几个音节
+local FIX_ALTS = 4           -- 没选中的最多发布几个作备选
+local FIX_ALT_COST = 0.5     -- 备选的底罚分（单位同 FUZZY_ALT_COST），再加上打错法的差
 -- QWERTY 上每个字母的邻键。
 local NEIGHBOR = {
     q = "wa", w = "qeas", e = "wrsd", r = "etdf", t = "ryfg", y = "tugh", u = "yihj", i = "uojk",
@@ -119,6 +129,8 @@ local NEIGHBOR = {
     v = "cfgb", b = "vghn", n = "bhjm", m = "njk",
 }
 local WINDOW = 3
+-- 错拼常被先切成几个简拼、单字母，占掉窗口；数窗口时只数打对的完整音节，最多往前看这么多个单元。
+local WINDOW_MAX = 8
 local BACKSPACE, DELETE, APOSTROPHE, SEMICOLON = 0xff08, 0xffff, 0x27, 0x3b
 -- 面板点了拼音字母之后发这个键（F20），和 nova_tree_keys 的 REFRESH 是同一个键。
 local REFRESH = 0xffd1
@@ -388,28 +400,48 @@ local function load_table()
         for i = #list, PREFIX_SYLS + 1, -1 do list[i] = nil end
     end
     -- 纠错表：打错一个键的拼法 -> 最常用的音节。本身是音节的拼法不收；短于 2 个字母的不收（是简拼）。
-    local function add(typo, syllable)
+    local function add(typo, syllable, kind)
         -- 不含元音的不收：那是一串简拼（zd 是「知道」，不是 ze 按错了邻键）。
         if #typo < 2 or T.code[typo] or SYLL_ALIAS[typo] or not typo:find("[aeiouv]") then return end
-        local old = T.fix[typo]
-        if not old or T.uni[syllable] > T.uni[old] then T.fix[typo] = syllable end
+        local list = T.fix[typo]
+        if not list then list = {}; T.fix[typo] = list end
+        local cost = FIX_KIND[kind]
+        if not list[syllable] then
+            list[#list + 1] = syllable
+            list[syllable] = cost
+        elseif cost > list[syllable] then
+            list[syllable] = cost
+        end
         T.maxfix = math.max(T.maxfix, #typo)
     end
     for s in pairs(T.uni) do
         local n = #s
         for k = 1, n do
             local before, ch, after = s:sub(1, k - 1), s:sub(k, k), s:sub(k + 1)
-            add(before .. after, s)  -- 漏一键
+            add(before .. after, s, "i")  -- 漏一键
             for nb in (NEIGHBOR[ch] or ""):gmatch(".") do
-                add(before .. nb .. after, s)          -- 按到邻键
-                add(before .. nb .. ch .. after, s)    -- 多按一个邻键（在前）
-                add(before .. ch .. nb .. after, s)    -- 多按一个邻键（在后）
+                add(before .. nb .. after, s, "n")          -- 按到邻键
+                add(before .. nb .. ch .. after, s, "d")    -- 多按一个邻键（在前）
+                add(before .. ch .. nb .. after, s, "d")    -- 多按一个邻键（在后）
             end
-            add(before .. ch .. ch .. after, s)        -- 重复按了一下
+            add(before .. ch .. ch .. after, s, "r")        -- 重复按了一下
+            if ch:find("[aeiou]") then                      -- 元音打混
+                for vowel in ("aeiou"):gmatch(".") do
+                    if vowel ~= ch then add(before .. vowel .. after, s, "v") end
+                end
+            end
             if k < n and ch ~= s:sub(k + 1, k + 1) then  -- 相邻两键颠倒
-                add(before .. s:sub(k + 1, k + 1) .. ch .. s:sub(k + 2), s)
+                add(before .. s:sub(k + 1, k + 1) .. ch .. s:sub(k + 2), s, "s")
             end
         end
+    end
+    for _, list in pairs(T.fix) do
+        table.sort(list, function(a, b)
+            local x, y = T.lu[a] + list[a], T.lu[b] + list[b]
+            if x ~= y then return x > y end
+            return a < b
+        end)
+        for i = #list, FIX_KEEP + 1, -1 do list[list[i]] = nil; list[i] = nil end
     end
     build_fuzzy()
     return T
@@ -589,11 +621,13 @@ local function segment(text, prev, after_abbr, fuzzy, partial, at_start)
             end
             for l = 2, math.min(T.maxfix, n - i) do
                 local s = text:sub(i + 1, i + l)
-                local fix = T.fix[s]
-                if fix and (i + l < n or not T.lp[s]) then
-                    local v = score + bigram(last, fix) + CORRECT
-                    local old = best[i + l][fix]
-                    if not old or v > old[1] then best[i + l][fix] = { v, i, last, s, "s", fix } end
+                local list = T.fix[s]
+                if list and (i + l < n or not T.lp[s]) then
+                    for _, fix in ipairs(list) do
+                        local v = score + bigram(last, fix) + CORRECT + list[fix]
+                        local old = best[i + l][fix]
+                        if not old or v > old[1] then best[i + l][fix] = { v, i, last, s, "s", fix, true } end
+                    end
                 end
             end
             -- 模糊音拼法（zuang、suang、sei）作为整音节参与切分，不然会被切成 zu + ang。
@@ -702,7 +736,7 @@ local function segment(text, prev, after_abbr, fuzzy, partial, at_start)
         local raw, kind, fix = entry[4], entry[5], entry[6]
         local code = raw
         if kind == "s" then code = T.code[fix or raw] elseif kind == "j" then code = INITIAL_KEY[raw] .. WILDCARD end
-        table.insert(out, 1, { raw = raw, code = code, kind = kind, syl = fix })
+        table.insert(out, 1, { raw = raw, code = code, kind = kind, syl = fix, typo = entry[7] })
         i, last = entry[2], entry[3]
     end
     -- 末尾单独一个声母、前面是简拼：也当简拼。前面是完整音节时仍留着不动，见文件头。
@@ -945,6 +979,18 @@ local function unit_alternates(unit, groups)
             check_prefix_initial_rules(T.algebra_initials)
         end
     elseif unit.kind == "s" and unit.code:match("^[a-z][a-z]$") then
+        -- 纠过的音节：同一种错拼的其他音节也是备选，由后文和语言模型定。
+        local list = unit.typo and T.fix[unit.raw]
+        if list then
+            local own, n = list[unit.syl] or 0, 0
+            for _, syllable in ipairs(list) do
+                if n >= FIX_ALTS then break end
+                if syllable ~= unit.syl then
+                    n = n + 1
+                    add(T.code[syllable], FIX_ALT_COST + math.max(0, own - list[syllable]) / FUZZY_PROB_SCALE)
+                end
+            end
+        end
         -- 完整音节：同码的所有读音（lo 同时是 lo/luo）的合法模糊变体。
         for _, syllable in ipairs(T.rev[unit.code] or {}) do
             for _, alt in ipairs(T.fuzzy[syllable] or {}) do
@@ -998,8 +1044,15 @@ local function publish(env, ctx)
     end
     local groups, signature = fuzzy_groups(ctx)
     local lines, merged = {}, {}
+    -- 备选按编码发布，同一个编码在别处是打对的时，纠错的备选不发布，不能连累打对的那个音节。
+    local exact = {}
     for _, unit in ipairs(units) do
-        local alts = unit_alternates(unit, groups)
+        if not unit.typo then exact[unit.code] = true end
+    end
+    for _, unit in ipairs(units) do
+        local own = unit
+        if unit.typo and exact[unit.code] then own = { raw = unit.raw, code = unit.code, kind = unit.kind, syl = unit.syl } end
+        local alts = unit_alternates(own, groups)
         if #alts > 0 then
             local entry = merged[unit.code]
             if not entry then entry = { list = {}, seen = {} }; merged[unit.code] = entry end
@@ -1097,6 +1150,16 @@ local function apply(env, ctx, units, raw_cursor)
     if old == new then ctx:refresh_non_confirmed_composition() end
 end
 
+-- 在末尾打字时从第几个单元开始重切：往前数够 WINDOW 个打对的完整音节。
+local function tail_window(units)
+    local count, stop = 0, math.max(1, #units - WINDOW_MAX + 1)
+    for i = #units, stop, -1 do
+        if units[i].kind == "s" and not units[i].typo then count = count + 1 end
+        if count >= WINDOW then return i end
+    end
+    return stop
+end
+
 -- 在拼音位置 at 删去 removed 个字母、插入 text，重切改动附近的单元。
 local function edit(env, ctx, at, removed, text, at_end)
     local units = env.units
@@ -1113,7 +1176,9 @@ local function edit(env, ctx, at, removed, text, at_end)
         if removed > 1 and at + removed - 1 < s[2] then last = i break end
     end
     local lo, hi
-    if at_end then lo, hi = math.max(1, math.min(#units - WINDOW + 1, j - 1)), #units
+    if at_end then
+        local from = env.layout == "quanpin" and tail_window(units) or #units - WINDOW + 1
+        lo, hi = math.max(1, math.min(from, j - 1)), #units
     else lo, hi = math.max(1, j - 1), math.min(#units, last + 2) end
     -- 双拼简拼混输：配对会整体错位，纯简拼还要看整段，从头到尾重切。
     local slide = env.layout ~= "quanpin" and sp_mixed(ctx)
@@ -1499,7 +1564,7 @@ local function navigation_move(ctx, position)
 end
 
 -- _tokenize / _alternates 只给离线测试用；_load 还给 nova_english 查音节表。
-return { init = init, func = func, fini = fini, _tokenize = tokenize, _load = load_table,
+return { init = init, func = func, fini = fini, _tokenize = tokenize, _window = tail_window, _load = load_table,
          _alternates = unit_alternates, _groups = fuzzy_groups, uses_semicolon = uses_semicolon,
          navigation_snapshot = navigation_snapshot, navigation_move = navigation_move,
          active_layout = active_layout, sp_pair_to_zrm = sp_pair_to_zrm,
