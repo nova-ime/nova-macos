@@ -508,6 +508,19 @@ local function sp_syllable(layout, pair, fuzzy)
     return target
 end
 
+-- 当前方案里不成立的两个键，引擎里写成一对自然码也不成立的字母：原样传进去可能正好是另一个音节
+-- （小鹤 db 不成立，自然码的 db 是 dou），会悄悄出错字；解码停在这里，nova_sentences 才能标橙、列出改法。
+-- 宽度仍是两个字母，后面的配对不错位。首字母尽量不变；o 开头的会被符号编码接走，换掉。
+local function broken_code(pair)
+    if pair:match("^[a-np-z]%l$") and not T.inv[pair] then return pair end
+    local first = pair:match("^[a-np-z]") or "q"
+    for b = 97, 122 do
+        local code = first .. string.char(b)
+        if not T.inv[code] then return code end
+    end
+    return "qq"
+end
+
 -- abbrev（开关 sp_abbrev，默认关）：末尾单独一个声母键当简拼（声母键 + V，和全拼的简拼一样），
 -- 只打 l 出「了」，iifjl（小鹤）出「吃饭了」。前面有切不成音节的键时不换：两两配对已经错开了。
 local function sp_segment(text, layout, abbrev, fuzzy)
@@ -526,6 +539,10 @@ local function sp_segment(text, layout, abbrev, fuzzy)
         elseif #pair == 1 and first[pair] then
             out[#out + 1] = { raw = pair, code = first[pair], kind = "p" }
             i = i + 1
+        elseif #pair == 2 and layout ~= "zrm" then
+            out[#out + 1] = { raw = pair, code = broken_code(pair), kind = "g" }
+            clean = false
+            i = i + 2
         else
             local ch = text:sub(i, i)
             out[#out + 1] = { raw = ch, code = ch == ";" and "" or ch, kind = "g" }
@@ -1446,6 +1463,31 @@ local function sp_pair_to_zrm(pair, layout)
     return table.concat(parts)
 end
 
+-- 别家双拼打错键时，nova_sentences 按用户实际按的键找改法：返回 { raw = 打的键, code = 键 → 自然码, semicolon }。
+-- 编码和键一一对应（每个位置宽度相同）时才有；自然码、全拼、含辅助码或简拼的输入返回 nil。
+local function typed_keys(ctx, code)
+    local layout = layout_of(ctx)
+    if not layout or layout == "zrm" or layout == "quanpin" or sp_mixed(ctx) then return nil end
+    local raw = ctx:get_property("nova_qp_raw") or ""
+    if code ~= ctx.input or #raw ~= #code or not raw:match("^[%l;]+$") then return nil end
+    return { raw = raw, semicolon = T.sp_semicolon[layout] == true,
+             code = function(keys)
+                 if #keys % 2 == 0 then return sp_pair_to_zrm(keys, layout) end
+                 -- 末尾还有半个音节：前面的照样换，最后一个键换成它的声母键。
+                 local head, last = sp_pair_to_zrm(keys:sub(1, -2), layout), T.sp_first[layout][keys:sub(-1)]
+                 return head and last and head .. last or nil
+             end }
+end
+
+-- 双拼打的第一个音节就不成立（后面不会有中文候选）。简拼混输、形码、全拼、带辅助码的输入不算。
+local function broken_head(ctx)
+    local input = ctx.input
+    if #input < 2 or not input:match("^%l+$") then return false end
+    local resolved = layouts.resolve(ctx)
+    if resolved.kind ~= "shuangpin" or sp_mixed(ctx) then return false end
+    return load_table().inv[input:sub(1, 2)] == nil
+end
+
 local function sp_initial_to_zrm(ch, layout)
     load_table()
     local ini = T.sp_initial[layout or "zrm"]
@@ -1567,7 +1609,7 @@ end
 return { init = init, func = func, fini = fini, _tokenize = tokenize, _window = tail_window, _load = load_table,
          _alternates = unit_alternates, _groups = fuzzy_groups, uses_semicolon = uses_semicolon,
          navigation_snapshot = navigation_snapshot, navigation_move = navigation_move,
-         active_layout = active_layout, sp_pair_to_zrm = sp_pair_to_zrm,
+         active_layout = active_layout, sp_pair_to_zrm = sp_pair_to_zrm, typed_keys = typed_keys, broken_head = broken_head,
          sp_initial_to_zrm = sp_initial_to_zrm, sp_keys_copy = sp_keys_copy,
          pinyin_to_zrm = pinyin_to_zrm, fuzzy_alts_for_tokens = fuzzy_alts_for_tokens,
          qp_graph = qp_graph, alt_splits = alt_splits, alt_splits_for_span = alt_splits_for_span }

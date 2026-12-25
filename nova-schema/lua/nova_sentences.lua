@@ -2348,12 +2348,12 @@ local NEIGHBOURS = {}
 for r, row in ipairs(KEY_ROWS) do
     for i = 1, #row do
         local c = row:sub(i, i)
-        if c:match("%a") then
+        if c:match("[%a;]") then
             local list = {}
             for _, d in ipairs({ { 0, -1 }, { 0, 1 }, { -1, 0 }, { -1, 1 }, { 1, -1 }, { 1, 0 } }) do
                 local other = KEY_ROWS[r + d[1]]
                 local n = other and other:sub(i + d[2], i + d[2]) or ""
-                if n:match("^%a$") then list[#list + 1] = n end
+                if n:match("^[%a;]$") then list[#list + 1] = n end
             end
             NEIGHBOURS[c] = list
         end
@@ -2373,23 +2373,29 @@ local function valid_pair(env, pair)
     return v
 end
 
-local function all_valid(env, code)
-    if #code % 2 == 1 then return false end
-    for i = 1, #code, 2 do
+-- partial：末尾可以有半个音节（正打到一半时，不然每隔一键备选就消失一次）。
+local function all_valid(env, code, partial)
+    if #code % 2 == 1 and not partial then return false end
+    for i = 1, #code - 1, 2 do
         if not valid_pair(env, code:sub(i, i + 1)) then return false end
     end
     return true
 end
 
 -- 改一个键的所有写法：{ 编码, 种类, 改动位置 }，位置从 0 数。
-local function fix_variants(env, code, broken, full)
+-- 别家双拼（typed，见 nova_quanpin.typed_keys）改的是用户按的键，再换成编码；键和编码的位置一一对应。
+local function fix_variants(env, code, broken, full, typed)
+    local odd = #code % 2 == 1
     local seen, out = { [code] = true }, {}
+    local semicolon = typed and typed.semicolon
     local function add(v, kind, at)
-        if not seen[v] then
-            seen[v] = true
-            if all_valid(env, v) then out[#out + 1] = { v, kind, at } end
-        end
+        if seen[v] or (not semicolon and v:find(";", 1, true)) then return end
+        seen[v] = true
+        local c = v
+        if typed then c = typed.code(v) end
+        if c and #c >= 2 and all_valid(env, c, odd and (kind == "n" or kind == "s")) then out[#out + 1] = { c, kind, at } end
     end
+    if typed then code = typed.raw end
     local lo = math.max(0, broken - 2 * FIX_WINDOW)
     for p = lo, math.min(#code - 1, broken + 1) do
         local c = code:sub(p + 1, p + 1)
@@ -2399,6 +2405,7 @@ local function fix_variants(env, code, broken, full)
         if full then
             add(before .. after, "d", p)
             for b = 97, 122 do add(before .. string.char(b) .. c .. after, "i", p) end
+            if semicolon then add(before .. ";" .. c .. after, "i", p) end
         end
     end
     if full and broken >= #code - 2 then
@@ -2425,9 +2432,11 @@ end
 
 -- 返回排好的备选：{ code = 改好的整段编码, text = 改动处附近解出的字 }。
 -- full：也试多打、漏打。这两种每次有近百种写法，每种都要查翻译器，只在用户按空格要求时算。
-local function typo_fixes(env, code, broken, full)
+local function typo_fixes(env, code, broken, full, typed)
+    -- 第一个音节就打错时没有词块，nova_lm_filter 不重排这一行，按词库分数排。
+    local by_lm = env.lm_orange and broken > 0
     local started = os.clock()
-    local variants, lo = fix_variants(env, code, broken, full)
+    local variants, lo = fix_variants(env, code, broken, full, typed)
     -- 先算卡住的音节和它附近的音节，便宜的改法在前。打字时有时间上限，排在后面的可能算不到。
     local home = math.floor(broken / 2)
     table.sort(variants, function(a, b)
@@ -2452,7 +2461,7 @@ local function typo_fixes(env, code, broken, full)
         -- 插件开着时只要字（GPT-2 打分），不算词库分数。
         local score, text = 0, nil
         if window and #window > 0 then
-            if env.lm_orange then text = librime_sentence(env, table.concat(window))
+            if by_lm then text = librime_sentence(env, table.concat(window))
             else score, text = best_score(env, window) end
         end
         if score and text and utf8.len(text) == #window then
@@ -2466,9 +2475,9 @@ local function typo_fixes(env, code, broken, full)
     end
     -- 插件开着时按上面的顺序给 GPT-2 最多 FIX_LM_ALTS 种（词库分数几乎只看切出几个词，区分不了），
     -- 由它重排后留 FIX_ALTS 个；没开时按词库分数取前 FIX_ALTS 个。
-    if not env.lm_orange then table.sort(scored, function(a, b) return a.score > b.score end) end
+    if not by_lm then table.sort(scored, function(a, b) return a.score > b.score end) end
     local fixes = {}
-    for i = 1, math.min(env.lm_orange and FIX_LM_ALTS or FIX_ALTS, #scored) do
+    for i = 1, math.min(by_lm and FIX_LM_ALTS or FIX_ALTS, #scored) do
         local s = scored[i]
         fixes[#fixes + 1] = { code = s.code, text = s.text, kind = s.kind, sentence = s.sentence }
     end
@@ -2487,11 +2496,12 @@ local function typo_fixes(env, code, broken, full)
 end
 
 -- 原样字母这一块。有备选时只有它带数字键：用户这会儿要改的是这里。
-local function tail_line(env, code, broken, fixes)
+local function tail_line(env, code, broken, fixes, typed)
     local flags = "0t" .. (#fixes > 0 and "o" or "") .. "ua0"
-    local fields = { flags, tostring(broken), tostring(#code), code:sub(broken + 1), field(code:sub(broken + 1), nil) }
+    local fields = { flags, tostring(broken), tostring(#code), code:sub(broken + 1),
+                     field((typed and typed.raw or code):sub(broken + 1), nil) }
     for _, fix in ipairs(fixes) do
-        fields[#fields + 1] = env.lm_orange and field(fix.text, nil, #code, broken, fix.code, fix.kind, fix.sentence)
+        fields[#fields + 1] = env.lm_orange and broken > 0 and field(fix.text, nil, #code, broken, fix.code, fix.kind, fix.sentence)
                               or field(fix.text, nil, #code, broken, fix.code)
     end
     return table.concat(fields, "\t")
@@ -2625,7 +2635,10 @@ local function func(input, env)
             local tree = ""
             -- 首选停在一个不成立的音节前：后面全部当原样字母，前面照常出树。
             local typo
-            if tokens and #tokens >= 1 and cand._end < stop then
+            if cand.type == "typo_raw" then
+                typo = { code = context.input:sub(seg._start + 1, seg._end), broken = 0 }
+                tokens, partial, stop = {}, false, seg._start
+            elseif tokens and #tokens >= 1 and cand._end < stop then
                 local code = context.input:sub(seg._start + 1, seg._end)
                 local at = cand._end - seg._start
                 local offsets = token_offsets(tokens)
@@ -2665,9 +2678,11 @@ local function func(input, env)
             if typo and not has_aux(typo.code) then
                 local full = context:get_property("nova_fix_full") == context.input
                 local key = (full and "F" or "Q") .. typo.code
+                local typed = quanpin.typed_keys(context, typo.code)
+                if typed then key = key .. "\t" .. typed.raw end
                 local ok, fixes = true, env.fixes[key]
                 if not fixes then
-                    ok, fixes = pcall(typo_fixes, env, typo.code, typo.broken, full)
+                    ok, fixes = pcall(typo_fixes, env, typo.code, typo.broken, full, typed)
                     if ok then env.fixes = { [key] = fixes } end
                 end
                 if not ok then
@@ -2675,7 +2690,7 @@ local function func(input, env)
                     fixes = {}
                 end
                 if #fixes > 0 and tree ~= "" and tree ~= "\n" then tree = without_overview(tree) end
-                local line = tail_line(env, typo.code, typo.broken, fixes)
+                local line = tail_line(env, typo.code, typo.broken, fixes, typed)
                 tree = (tree == "" or tree == "\n") and line or tree .. "\n" .. line
             end
             context:set_property("nova_tree", tree)

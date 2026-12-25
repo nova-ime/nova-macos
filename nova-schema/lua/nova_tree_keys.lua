@@ -1154,9 +1154,16 @@ local function commit_with_raw_tail(env, seg)
     local top = seg.menu:get_candidate_at(0)
     if not top or top._end >= seg._end then return false end
     local tail, text = ctx.input:sub(top._end + 1), top.text
+    -- 全拼、别家双拼的输入是换算过的编码，上屏用户打的字母；没有对照时原样用编码。
+    local shown, at, i = tail, nil, 0
+    for v in (ctx:get_property("nova_qp_map") or ""):gmatch("%d+") do
+        if i == top._end then at = tonumber(v) end
+        i = i + 1
+    end
+    if at and i == #ctx.input + 1 then shown = (ctx:get_property("nova_qp_raw") or ""):sub(at + 1) end
     ctx:pop_input(#tail)
     commit_alternative(env, ctx.composition:back(), text)
-    env.engine:commit_text(tail)
+    env.engine:commit_text(shown)
     return true
 end
 
