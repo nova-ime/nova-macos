@@ -3,7 +3,7 @@
 #   1. 双拼句子里夹英文词：按两键切不通时才认；三个字母的英文词后面，中文按错开一位的键重新配对；
 #   2. 拿不准时首选不变，带英文的写法排第 2，按 1（第一个备选）上屏的就是它；
 #   3. 选过一个中文词后英文词不丢（全拼、双拼）；错开一位的中文不学进个人词库；
-#   4. 纯中文逐键打，每一步的首选和关掉中英混输时一样；打错键撞上生僻三字母词时不当英文。
+#   4. 纯中文逐键打，每一步的首选和关掉中英混输时一样（避开本身就是英文词的双拼，如小鹤 women）；打错键撞上生僻三字母词时不当英文。
 # 不碰 ~/Library/NovaSquirrel，独立临时目录，退出即清理。用法：bash scripts/test-english-mix.sh（NOVA_APP 可换一份构建）
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -91,11 +91,23 @@ int main(int, char** v) {
   use("flypy"); type("vegeapihfhc"); for (int i = 0; i < 3; i++) key(0xff09);
   const string before = top(); key('2');
   check(top().find("这个api") == 0 && top() != before, "小鹤选字后英文还在", before + " -> " + top());
+  key('1');  // 焦点已到后一个字，连着再选一个：连选两个单字才会造词
+  const string picked = top();
+  auto learned = [&] { std::ifstream f(string(v[2]) + "/nova_learned.txt"); return string(std::istreambuf_iterator<char>(f), {}); };
+  const string was = learned();
   committed.clear(); key(' '); if (committed.empty()) key(' ');
-  check(committed.find("这个api") == 0, "选字后上屏", committed);
-  { std::ifstream f(string(v[2]) + "/nova_learned.txt"); string l, bad;
-    while (std::getline(f, l)) if (l.find("hfh") != string::npos) bad += l;
-    check(bad.empty(), "错开一位的编码不进个人词库", bad); }
+  check(committed.find("这个api") == 0 && committed == picked, "选字后上屏", committed);
+  check(learned() == was, "错开一位的编码不进个人词库", learned());
+  // 错开一位的中文上选完字接着打、退格：新字母接在后面，英文词和选过的字都在。
+  use("flypy"); type("vegeapihfhc"); for (int i = 0; i < 3; i++) key(0xff09); key('1');
+  const string chose = top(); type("ma");
+  check(top().find(chose) == 0 && top() != chose, "选字后接着打", chose + " -> " + top());
+  key(0xff08); key(0xff08); check(top() == chose, "再退格两次", top());
+  for (auto& c : {Case{"flypy", "vegeapihfhcwomf", "好吗我们"}, Case{"zrm", "vegeapihfhkwomf", "好吗我们"}}) {
+    use(c.layout); type(c.in); for (int i = 0; i < 3; i++) key(0xff09); key('1'); type("ma");
+    const string t = top(), w = c.want;
+    check(t.find("这个api") == 0 && t.size() > w.size() && t.substr(t.size() - w.size()) == w, string(c.layout) + " 句中选字后往中间插字", t);
+  }
   // 纯中文每一步的首选和关掉中英混输一样；撞上生僻三字母词的错键不当英文。
   for (auto& c : {Case{"flypy", "jbtmtmqivfbucoo", ""}, Case{"flypy", "kjleyixxwfdhhlhuibudsle", ""}, Case{"zrm", "womfmytmyiqiquigdijx", ""},
          Case{"flypy", "duddgelwbcbc", ""}, Case{"flypy", "wodeguojwhf", ""}}) {

@@ -262,6 +262,15 @@ end
 -- 支持 Tab 聚焦、数字改字与 [ / ] 伸缩分词）。
 local function segment_chinese(env, cn_units)
     local blocks, i, n = {}, 1, #cn_units
+    -- 双拼：词库里的整词要和整段翻译对得上（好 我们 不切成 豪沃 门）；字数对不上音节数时不比。全拼照旧。
+    local all = {}
+    for k = 1, n do all[k] = cn_units[k].code end
+    local whole = not env.engine.context:get_option("quanpin") and translate(env, table.concat(all)) or nil
+    if whole and utf8.len(whole) ~= n then whole = nil end
+    local function same(from, to, text)
+        if not whole then return true end
+        return whole:sub(utf8.offset(whole, from), utf8.offset(whole, to + 1) - 1) == text
+    end
     while i <= n do
         local best_j, best_text
         -- 优先找最长非 sentence 词条（词库整词，最多 4 个音节）。
@@ -275,7 +284,9 @@ local function segment_chinese(env, cn_units)
             if tr then
                 for cand in tr:iter() do
                     if cand._end == #sub_code and cand.text ~= "" then
-                        if j == i or cand.type ~= "sentence" then
+                        if j == i and whole then
+                            best_j, best_text = j, whole:sub(utf8.offset(whole, i), utf8.offset(whole, i + 1) - 1)
+                        elseif j == i or (cand.type ~= "sentence" and same(i, j, cand.text)) then
                             best_j, best_text = j, cand.text
                         end
                     end

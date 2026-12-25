@@ -124,7 +124,14 @@ local function set_cursor(ctx, cursor, focused)
     if focused == false or (focused == nil and cursor >= #ctx.input) then
         ctx:set_property("nova_cursor", "")
     else
-        ctx:set_property("nova_cursor", tostring(math.min(math.max(0, cursor), #ctx.input)))
+        local at = math.min(math.max(0, cursor), #ctx.input)
+        ctx:set_property("nova_cursor", tostring(at))
+        -- 双拼句子里夹着英文词时，后面的中文可能错开一位，块末尾落在引擎的两键配对中间：记下拼音光标，
+        -- 不让 nova_quanpin 退到这一对的开头。双拼的键和编码一样长时位置相同。
+        if #(ctx:get_property("nova_qp_raw") or "") == #ctx.input and not ctx:get_option("quanpin")
+            and ("\n" .. (ctx:get_property("nova_tree") or "")):find("\n%d[^a\t]*e") then
+            ctx:set_property("nova_qp_caret", at .. ":" .. at)
+        end
     end
     ctx:set_property("nova_alt_page", "")
 end
@@ -315,6 +322,15 @@ local function parse_tree(tree)
     return blocks, focus
 end
 
+-- 树里有英文块、这一块的编码又和输入里的对不上：英文词后面错开一位、重新配对过的中文（nova_english）。
+local function after_english(input, blocks, block)
+    if block.english or block.key == input:sub(block.from + 1, block.to) then return false end
+    for _, other in ipairs(blocks) do
+        if other.english and other.to <= block.from then return true end
+    end
+    return false
+end
+
 local block_marks  -- 定义在 block_chars 后面
 
 -- 上屏时的事件记录（nova_learn_policy 的 commit，字段见它的文件头）：上屏的文字、这一段的输入、词块树、
@@ -335,14 +351,13 @@ local function commit_event(ctx, text)
     local input = ctx.input:sub(seg._start + 1, seg._end)
     event.input = input
     local marks = block_marks(ctx, input)
-    local tree, has_english = parse_tree(ctx:get_property("nova_tree") or ""), false
-    for _, block in ipairs(tree) do has_english = has_english or block.english end
+    local tree = parse_tree(ctx:get_property("nova_tree") or "")
     for _, block in ipairs(tree) do
         -- 空格上屏时先退掉了末尾的字母（半个音节、打错键的尾巴），树上落到这一段外面的块不算。
         if block.to <= #input then
             local kept, replaced = marks(block)
             -- 双拼里奇数个字母的英文词后面，中文按错开一位的键重新配对（nova_english），和输入里的编码对不上：不学。
-            local shifted = has_english and block.key ~= input:sub(block.from + 1, block.to)
+            local shifted = after_english(input, tree, block)
             event.blocks[#event.blocks + 1] = { code = policy.code_of(input, block.from, block.to), text = block.text,
                                                 from = block.from, to = block.to,
                                                 chosen = block.chosen, aux = block.aux, typo = block.typo or shifted,
@@ -693,6 +708,16 @@ local function choose(env, seg, blocks, chosen, alt)
             local next_char = not whole and alt.to < chosen.to
             ctx:set_property("nova_focus_next", (next_char and "c" or "") .. (seg._start + alt.to) .. ":" .. ctx.input)
             set_cursor(ctx, seg._start + alt.to + 1, true)
+            -- 双拼里奇数个字母的英文词后面，中文错开一位（nova_english），nova_sentences 的树里没有这些块：
+            -- 直接放到这块或下一块的末尾，不然停在音节中间，接着打的字母会插错地方。
+            if after_english(input, blocks, chosen) or (chosen.from % 2 == 1 and not ctx:get_option("quanpin")) then
+                local stop = chosen.to
+                for _, block in ipairs(blocks) do
+                    if alt.to >= chosen.to and block.from == alt.to then stop = block.to end
+                end
+                ctx:set_property("nova_focus_next", "")
+                set_cursor(ctx, seg._start + stop, true)
+            end
         else
             set_cursor(ctx, #ctx.input, false)
         end
