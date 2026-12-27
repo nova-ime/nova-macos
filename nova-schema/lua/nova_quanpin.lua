@@ -494,19 +494,22 @@ local function sp_syllable(layout, pair, fuzzy)
     local flist = finals[pair:sub(2)]
     if not flist then return end
     local initial = ({ v = "zh", i = "ch", u = "sh" })[ini] or ini
-    local target
+    -- 多条模糊规则同时命中时按代价最低、词频最高选一个：遇到不同目标就放弃会把本来能认的
+    -- 模糊拼法丢回 broken_code（标橙）。
+    local pick
     for _, final in ipairs(flist) do
         local slot = T.fuzzy_typo[initial .. final]
         if slot then
             for _, rule in pairs(slot) do
-                if groups_enabled(rule.groups, fuzzy) and T.sp_key[layout][rule.target] then
-                    if target and target ~= rule.target then return end
-                    target = rule.target
+                if groups_enabled(rule.groups, fuzzy) and T.sp_key[layout][rule.target]
+                    and (not pick or rule.cost < pick.cost
+                         or (rule.cost == pick.cost and T.uni[rule.target] > T.uni[pick.target])) then
+                    pick = rule
                 end
             end
         end
     end
-    return target
+    return pick and pick.target
 end
 
 -- 当前方案里不成立的两个键，引擎里写成一对自然码也不成立的字母：原样传进去可能正好是另一个音节
