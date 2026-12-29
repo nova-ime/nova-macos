@@ -81,9 +81,12 @@ engine:
     # 单字组词学到的词（lua/nova_pairs.lua）排第 2 位。要在 GPT-2 之后：它会重写树里的备选。
     - lua_filter@*nova_pairs_filter
     - lua_filter@*nova_hooks*filter
-    - uniquifier
-    # 全拼、别家双拼时把候选的 preedit 换回打的字母（nova-windows#9），要在最后。
+    # 全拼、别家双拼时把候选的 preedit 换回打的字母（nova-windows#9）。
     - lua_filter@*nova_raw_preedit
+    # 去重必须排在所有 Lua filter 之后：librime-lua 的 translation:iter() 先 Peek()
+    # 再 Next() 才返回旧值，uniquifier 放在它前面时去重窗口早于 Menu::candidates_
+    # 入列，相邻同字候选会漏过去（如 l 出两个「了」）。
+    - uniquifier
 
 speller:
   alphabet: abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ

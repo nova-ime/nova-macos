@@ -320,6 +320,8 @@ aaaa	工
 - 运行时（`lua/nova_phrases.lua`）：
   - **整段输入正好等于编码**时才出，不做前缀匹配。
   - 出的时候排在拼音整句前面，按这个顺序：用户自己的 `nova_phrases.txt`、短语插件（多个插件按列表顺序，插件内按文件顺序）、符号插件。同样的文字只出一次。
+  - 首选是自定义短语时不生成词块树（`lua/nova_sentences.lua`：`cand.type == "nova_phrase"` 时 `tokens = nil`），整句解码和 GPT-2 标橙/重选都不参与，退化为普通候选列表。适合放邮箱、证件号、专名、自定义简码等需要确定性的固定串；不建议大面积钉死词库本来就能排对的高频常用字词（会压掉上下文纠错，也容易与词库候选撞字）。
+  - 与词库或其他来源同字的候选由 `engine/filters` 末尾的 `uniquifier` 合并；**`uniquifier` 必须排在所有 Lua filter 之后**（见 `nova.schema.yaml`）。`lua_filter@*nova_raw_preedit` 的 `translation:iter()` 先 `Peek()` 再 `Next()` 才返回旧值，若 `uniquifier` 放在它前面，去重时机早于 `Menu::candidates_` 入列，相邻同字候选会漏过去（如 `了<TAB>l` 与词库 `l` 的「了」，或无自定义短语时 `sfz` 的「森」）。
   - 短语和符号插件里可以写模板占位符，出候选时替换，可以拼着写（`{{date}} {{time}}`）：
     - `{{date}}`（YYYY-MM-DD）、`{{date_cn}}`（YYYY年M月D日）
     - `{{time}}`（HH:MM）、`{{time_sec}}`（HH:MM:SS）
