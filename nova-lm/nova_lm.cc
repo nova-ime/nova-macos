@@ -1282,6 +1282,8 @@ class NovaLmFilter : public rime::Filter {
       auto now = std::chrono::steady_clock::now();
       take_undo(ctx);  // still pending: it is about the commit before this one
       expire_history(ctx, now, false);
+      // Keys passed to a terminal before this commit (e.g. 5 then Shift+5 committing ％) go in first.
+      take_typed(ctx, now, false);
       u32string text = decode(ctx->GetCommitText());
       vector<bool> drop(text.size(), false);
       size_t at = shown_top_.empty() ? u32string::npos : text.rfind(shown_top_);
@@ -1318,6 +1320,9 @@ class NovaLmFilter : public rime::Filter {
         }
         history_.push_back(c);
       }
+      for (size_t i = 0; i < text.size(); i++) shown_dropped_.push_back(drop[i]);
+      if (shown_dropped_.size() > kShownDroppedMax)
+        shown_dropped_.erase(shown_dropped_.begin(), shown_dropped_.end() - kShownDroppedMax);
       history_ = context_helpers::normalize_history(history_);
       // Retain up to 500 non-space characters for long-range document copy-bias and reranker context.
       // prepare() handles the word boundary for mixed models only.
@@ -1378,6 +1383,7 @@ class NovaLmFilter : public rime::Filter {
     // Undo and forget from the Lua side (see take_lua_notices), before the surrounding text below, which wins.
     bool history_changed = take_lua_notices(ctx);
     history_changed = expire_history(ctx, t0, true) || history_changed;
+    history_changed = take_typed(ctx, t0, true) || history_changed;
     // Editor surrounding text synced by the IME frontend at utterance start (`"-"`: empty start-of-field,
     // leading `"\x1e"`: truncated at the 200-UTF-16 read window so a split leading ASCII identifier is skipped).
     string surr = ctx->get_property("nova_lm_surrounding");
@@ -1397,6 +1403,7 @@ class NovaLmFilter : public rime::Filter {
       }
       norm_h.erase(0, keep_from);
       reset_transient_state();
+      shown_dropped_.clear();
       if (history_ != norm_h || history_clipped_word_ != clipped) {
         history_ = std::move(norm_h);
         history_clipped_word_ = clipped;
@@ -1445,6 +1452,7 @@ class NovaLmFilter : public rime::Filter {
         history_ = context_helpers::normalize_history(decode(forced == "-" ? "" : forced));
         history_clipped_word_ = false;
         surrounding_new_sentence_ = false;
+        shown_dropped_.clear();
         last_commit_time_ = history_.empty() ? std::chrono::steady_clock::time_point{} : t0;
         ctx->set_property("nova_lm_history", "");
         history_changed = true;
@@ -2922,6 +2930,7 @@ class NovaLmFilter : public rime::Filter {
     }
     if (!reason) return false;
     history_.clear();
+    shown_dropped_.clear();
     last_commit_time_ = {};
     if (log_on()) log_line(string("context reset\t") + reason);
     return true;
@@ -3193,8 +3202,10 @@ class NovaLmFilter : public rime::Filter {
       if (was) forgotten_.insert(w);
       else forgotten_.erase(w);
     }
-    const bool context = history_ == undo_.history_after;
+    // Keys passed to a terminal since (nova_lm_typed, the Backspace that undid it among them) say what the app shows.
+    const bool context = history_ == undo_.history_after && ctx->get_property("nova_lm_typed").empty();
     if (context) {
+      shown_dropped_.clear();
       history_ = undo_.history_before;
       history_clipped_word_ = undo_.clipped_before;
       last_commit_time_ = undo_.time_before;
@@ -3210,6 +3221,61 @@ class NovaLmFilter : public rime::Filter {
                "\t" + encode(history_.substr(from)));
     }
     return context;
+  }
+
+  // nova_lm_typed (SquirrelInputController.swift): keys passed straight to an app whose text the frontend cannot read
+  // (terminals: selectedRange stays at 0 and there is no text at the start), in order, since this filter last read
+  // it. UTF-8; U+0008 is Backspace and deletes the last character the app shows, any other character is appended.
+  // Read on the commit, before the committed text, and on the next key, so a commit in between keeps its place
+  // (只占, 5 passed, then Shift+5 committing % gives 只占5%). Without it the frontend sent "-" and the context was
+  // lost. The frontend sends "-" as before after keys it cannot follow (arrows, Return, Tab, Esc, Command/Control).
+  // shown_dropped_ says which of the last characters the app shows are not in history_ (orange blocks left out of
+  // the context, collapsed spaces), so Backspace deletes the right one. Returns true if history_ changed.
+  bool take_typed(rime::Context *ctx, std::chrono::steady_clock::time_point now, bool reset_transient) {
+    const string ops = ctx->get_property("nova_lm_typed");
+    if (ops.empty()) return false;
+    ctx->set_property("nova_lm_typed", "");
+    const u32string before = history_;
+    int added = 0, deleted = 0;
+    for (char32_t c : decode(ops)) {
+      if (c == U'\b') {
+        ++deleted;
+        bool dropped = false;
+        if (!shown_dropped_.empty()) {
+          dropped = shown_dropped_.back();
+          shown_dropped_.pop_back();
+        }
+        if (!dropped && !history_.empty()) history_.pop_back();
+        continue;
+      }
+      ++added;
+      // Same as normalize_history, one character at a time.
+      const size_t size = history_.size();
+      if (context_helpers::whitespace(c) || c == U'\ufffc' || c < 0x20) {
+        if (!history_.empty() && history_.back() != U' ') history_.push_back(U' ');
+      } else if (c != U'\u200b' && c != U'\u200c' && c != U'\u200d' && c != U'\ufeff') {
+        history_.push_back(c);
+      }
+      shown_dropped_.push_back(history_.size() == size);
+    }
+    if (shown_dropped_.size() > kShownDroppedMax)
+      shown_dropped_.erase(shown_dropped_.begin(), shown_dropped_.end() - kShownDroppedMax);
+    size_t keep_from = history_.size(), kept = 0;
+    while (keep_from && kept < 500)
+      if (history_[--keep_from] != U' ') ++kept;
+    if (keep_from) {
+      history_clipped_word_ = context_helpers::ascii_word(history_[keep_from - 1]) &&
+                              context_helpers::ascii_word(history_[keep_from]);
+      history_.erase(0, keep_from);
+    }
+    if (reset_transient) reset_transient_state();
+    last_commit_time_ = history_.empty() ? std::chrono::steady_clock::time_point{} : now;
+    if (log_on()) {
+      size_t from = history_.size() > (size_t)context_chars_ ? history_.size() - context_chars_ : 0;
+      log_line("typed\tadd=" + std::to_string(added) + "\tdel=" + std::to_string(deleted) +
+               "\tcontext=" + encode(history_.substr(from)));
+    }
+    return history_ != before;
   }
 
   // On every key: a pending undo is about the last commit; after it, that commit can no longer be undone.
@@ -5652,6 +5718,9 @@ class NovaLmFilter : public rime::Filter {
 
   bool history_clipped_word_ = false;
   bool surrounding_new_sentence_ = false;
+  // Per character at the end of what the app shows: true if it is not in history_ (see take_typed).
+  static constexpr size_t kShownDroppedMax = 600;
+  vector<bool> shown_dropped_;
   vector<vector<Beam>> beams_;
   vector<string> beam_keys_;
   int last_beam_width_ = 0;

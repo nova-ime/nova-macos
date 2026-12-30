@@ -40,6 +40,11 @@ final class SquirrelInputController: IMKInputController {
   // 光标前真实上文同步状态：仅在非组字态的首键起手时按需向宿主查询一次，敲键途中零 IPC 开销。
   private var needsSurroundingSync = true
   private var hadExternalEdit = false
+  // 读不到文字的应用（终端：selectedRange 一直是 0，开头也读不到字）：不在组字时直通给应用的可打印字符和退格，
+  // 按顺序写进 nova_lm_typed，nova_lm 照着增删上文，下一句起手时不再一律清空（见 recordPassthroughEdit）。
+  // typedEditsValid：上次同步以来直通的键都跟得上；clientReportsText：这个应用报过光标位置或开头的字，按普通应用处理。
+  private var typedEditsValid = true
+  private var clientReportsText = false
   private var compositionStartLocation: Int = NSNotFound
   private var expectedCursorLocation: Int = NSNotFound
 
@@ -126,6 +131,7 @@ final class SquirrelInputController: IMKInputController {
     self.client ?= sender as? IMKTextInput
     if let app = client?.bundleIdentifier(), currentApp != app {
       currentApp = app
+      clientReportsText = false
       resetLMContext()
       rimeAPI.set_property(session, "nova_lm_app", app)
       updateAppOptions()
@@ -246,6 +252,7 @@ final class SquirrelInputController: IMKInputController {
         needsSurroundingSync = true
         hadExternalEdit = true
         expectedCursorLocation = NSNotFound
+        invalidateTypedEdits()
         break
       }
 
@@ -281,6 +288,7 @@ final class SquirrelInputController: IMKInputController {
             needsSurroundingSync = true
             hadExternalEdit = true
             expectedCursorLocation = NSNotFound
+            recordPassthroughEdit(event, modifiers: modifiers)
           }
           rimeUpdate()
           if perfOn {
@@ -484,9 +492,11 @@ final class SquirrelInputController: IMKInputController {
   private func resetLMContext() {
     needsSurroundingSync = true
     hadExternalEdit = false
+    typedEditsValid = true
     compositionStartLocation = NSNotFound
     expectedCursorLocation = NSNotFound
     guard session != 0 else { return }
+    rimeAPI.set_property(session, "nova_lm_typed", "")
     rimeAPI.set_property(session, "nova_lm_reset", "1")
   }
 
@@ -679,6 +689,8 @@ private extension SquirrelInputController {
     schemaId = ""
     needsSurroundingSync = true
     hadExternalEdit = false
+    typedEditsValid = true
+    clientReportsText = false
     compositionStartLocation = NSNotFound
     expectedCursorLocation = NSNotFound
 
@@ -886,8 +898,10 @@ private extension SquirrelInputController {
   func syncSurroundingContextBeforeFirstKey() {
     let forceSync = needsSurroundingSync
     let externalEdited = hadExternalEdit
+    let typedFollowed = externalEdited && typedEditsValid && !clientReportsText
     needsSurroundingSync = false
     hadExternalEdit = false
+    typedEditsValid = true
     guard !IsSecureEventInputEnabled(), let client = self.client else {
       compositionStartLocation = NSNotFound
       expectedCursorLocation = NSNotFound
@@ -906,11 +920,18 @@ private extension SquirrelInputController {
       return
     }
     if sel.location == 0 {
+      // 终端这类读不到文字的应用：直通的键已经按顺序写进 nova_lm_typed（recordPassthroughEdit），上文跟着改过了，
+      // 不再清空。开头读得到字的是普通应用，照旧。
+      if typedFollowed {
+        if !NovaClientHasTextAtStart(client) { return }
+        clientReportsText = true
+      }
       if externalEdited || (cursorMoved && NovaClientHasTextAtStart(client)) {
         rimeAPI.set_property(session, "nova_lm_surrounding", "-")
       }
       return
     }
+    clientReportsText = true
     let maxUTF16 = 500
     let len = min(sel.location, maxUTF16)
     let start = sel.location - len
@@ -920,6 +941,31 @@ private extension SquirrelInputController {
     } else {
       let payload = start > 0 ? "\u{001E}" + prefix : prefix
       rimeAPI.set_property(session, "nova_lm_surrounding", payload)
+    }
+  }
+
+  // 不在组字时直通给应用、Rime 没处理的键（handle 里 !wasComposing && !handled）。应用报过光标位置或开头的字时
+  // 什么都不做（普通应用下一句起手时读光标前的文字）。否则把这个键的操作（NovaTypedEdits）接在 nova_lm_typed 后面，
+  // nova_lm 在下一次上屏或处理候选时按顺序增删上文。跟不上的键作废，下一句起手照旧发 "-" 清空。
+  // 安全输入（密码）打开时也作废：密码不进上文。
+  private func recordPassthroughEdit(_ event: NSEvent, modifiers: NSEvent.ModifierFlags) {
+    guard typedEditsValid, !clientReportsText else { return }
+    guard !IsSecureEventInputEnabled(), session != 0,
+          let edit = NovaTypedEdits.edit(keyCode: event.keyCode, characters: event.characters, modifiers: modifiers) else {
+      invalidateTypedEdits()
+      return
+    }
+    // 读不到（空属性）就是 nova_lm 已经读走了；合并后不超过 rimeProperty 的 4096 字节。
+    let pending = rimeProperty("nova_lm_typed") ?? ""
+    rimeAPI.set_property(session, "nova_lm_typed", NovaTypedEdits.compact(pending + edit))
+  }
+
+  private func invalidateTypedEdits() {
+    guard typedEditsValid else { return }
+    typedEditsValid = false
+    // 还没被 nova_lm 读走的也不要了（比如回车结束的一行密码）；下一句起手发 "-" 清空上文。
+    if session != 0 && !clientReportsText {
+      rimeAPI.set_property(session, "nova_lm_typed", "")
     }
   }
 
