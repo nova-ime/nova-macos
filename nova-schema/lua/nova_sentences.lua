@@ -1194,6 +1194,26 @@ local function alternatives(env, tokens, offsets, block, cursor_syllable)
     for other = length - 1, 1, -1 do add(other, 1) end
     for other = length + 1, MAX_BLOCK_SYLLABLES do add(other, 1) end
     add(length, MAX_ALTS)
+    -- 词库缺词时退化成单字输入：用各音节词表里的首个单字拼一个同长备选
+    -- （主词库只有「体测/体侧」时给「提测」= 提+测），选一次就按单字逐字上屏，
+    -- 不必先拆块再改尾字。插在首页末尾（不挤掉同长词和块首单字），且只对整块聚焦展开。
+    if length > 1 and not cursor_syllable and not block.aux_words then
+        local parts = {}
+        for k = block.first, block.last do
+            local chars = words_from(env, { tokens[k] }, 1)[1] or {}
+            local ch = chars[1] and chars[1][1]
+            if not ch or utf8.len(ch) ~= 1 then parts = nil; break end
+            parts[#parts + 1] = ch
+        end
+        local composed = parts and table.concat(parts)
+        if composed and composed ~= block.text and not seen[composed] then
+            seen[composed] = true
+            table.insert(result, math.min(#result + 1, MAX_ALTS), {
+                text = composed, from = offsets[block.first],
+                to = offsets[block.last] + #tokens[block.last]
+            })
+        end
+    end
     return result
 end
 
@@ -2285,6 +2305,7 @@ local function fini(env)
     if env.update then env.update:disconnect() end
 end
 
--- _syllables / _variants / _words_from / _decode / _build_tree 只给离线测试用。
+-- _syllables / _variants / _words_from / _decode / _build_tree / _alternatives / _all_alternatives 只给离线测试用。
 return { init = init, func = func, fini = fini, _syllables = syllables, _variants = span_variants_for_key,
-         _words_from = words_from, _decode = decode, _build_tree = build_tree }
+         _words_from = words_from, _decode = decode, _build_tree = build_tree,
+         _alternatives = alternatives, _all_alternatives = all_alternatives }
