@@ -20,6 +20,14 @@ final class SquirrelInputController: IMKInputController {
   private var selRange: NSRange = .empty
   private var caretPos: Int = 0
   private var lastModifiers: NSEvent.ModifierFlags = .init()
+  // 只按着 Option（没有 Shift、Control、Command）时面板给词块标序号，Option+数字跳到那一块（nova_tree_keys 的 option_digit）。
+  // 每个事件都按它带的修饰键重算，序号显示和 Lua 里多位数的缓冲都以这里为准：Lua 自己收到的 Option 松开事件靠不住
+  // （小鹤、全拼下后续的字母、退格先被 nova_quanpin 处理，松开事件丢了时 Lua 清不掉）。
+  // 修饰键变化后 flagsChanged 照常 rimeUpdate() 重画面板。
+  private var optionOnly = false
+  // 第几次按下 Option（只按着 Option 的那种）。写进属性 nova_option_hold：只按着 Option 时是这个序号，否则为空，
+  // nova_tree_keys 看到序号变了（松开、重新按下）就让多位数从第一位重新开始。
+  private var optionHoldSerial = 0
   private var session: RimeSessionId = 0
   private var schemaId: String = ""
   private var inlinePreedit = false
@@ -109,6 +117,8 @@ final class SquirrelInputController: IMKInputController {
     }
     let modifiers = event.modifierFlags
     let changes = lastModifiers.symmetricDifference(modifiers)
+    let wasOptionOnly = optionOnly
+    optionOnly = modifiers.intersection([.shift, .control, .option, .command]) == .option
 
     // Return true to indicate the the key input was received and dealt with.
     // Key processing will not continue in that case.  In other words the
@@ -116,11 +126,20 @@ final class SquirrelInputController: IMKInputController {
     // Returning false means the original key down will be passed on to the client.
     var handled = false
 
+    var freshSession = false
     if session == 0 || !rimeAPI.find_session(session) {
       createSession()
       if session == 0 {
         return false
       }
+      freshSession = true
+    }
+    // 要在把这个事件交给 Rime 之前写，见 optionHoldSerial。
+    if optionOnly != wasOptionOnly || freshSession {
+      if optionOnly && !wasOptionOnly {
+        optionHoldSerial &+= 1
+      }
+      rimeAPI.set_property(session, "nova_option_hold", optionOnly ? String(optionHoldSerial) : "")
     }
 
     self.client ?= sender as? IMKTextInput
@@ -158,6 +177,10 @@ final class SquirrelInputController: IMKInputController {
             leftShiftTime = Date()
             leftShiftUsed = false
             lastModifiers = modifiers
+            // 这里不交给 Rime；按着 Option 时按下、松开左 Shift 要重画一次，序号跟着去掉、恢复。
+            if optionOnly != wasOptionOnly {
+              rimeUpdate()
+            }
             return true
           }
         } else if let start = leftShiftTime {
@@ -174,6 +197,8 @@ final class SquirrelInputController: IMKInputController {
               rimeAPI.clear_composition(session)
             }
             rimeAPI.set_option(session, "ascii_mode", true)
+            rimeUpdate()
+          } else if optionOnly != wasOptionOnly {
             rimeUpdate()
           }
           return true
@@ -1007,7 +1032,8 @@ private extension SquirrelInputController {
     }
     guard let handle, let view = nova_ui_content_view(handle)?.pointee else { return }
     defer { nova_ui_content_free(handle) }
-    let content = NovaContent(view)
+    var content = NovaContent(view)
+    content.blockNumbers = optionOnly
     NovaUILog.record(letters: content.letters, first: content.candidates.isEmpty ? content.preedit : candidates[0], blocks: content.blocks)
     panel.update(content)
   }

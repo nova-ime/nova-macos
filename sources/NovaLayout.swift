@@ -107,6 +107,9 @@ struct NovaContent {
   var letterCursor: Int?
   var candidates = [NovaCandidate]()
   var highlighted = 0
+  // 在每个词块上画按住 Option 跳块用的序号（1、2…10、11…），见 nova_ui.h 的 block_numbers。
+  // nova-ui 组装时不填，由 SquirrelInputController 按「只按着 Option」决定。
+  var blockNumbers = false
 
   init() {}
 
@@ -127,6 +130,7 @@ struct NovaContent {
                            comment: candidate.comment.map { String(cString: $0) } ?? "")
     }
     highlighted = Int(view.highlighted)
+    blockNumbers = view.block_numbers != 0
   }
 }
 
@@ -250,6 +254,7 @@ private final class NovaCContent {
     content.has_letter_cursor = source.letterCursor == nil ? 0 : 1
     content.letter_cursor = Int32(source.letterCursor ?? 0)
     content.highlighted = Int32(source.highlighted)
+    content.block_numbers = source.blockNumbers ? 1 : 0
   }
 
   // 数组指针要等所有元素都放好再取。

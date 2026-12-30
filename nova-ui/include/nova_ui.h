@@ -126,6 +126,10 @@ typedef struct {
    * 字母、光标位置和点字母的结果都不变。由 nova_ui_assemble 按引擎编码切出音节填写；为空时不留空隙。 */
   const int* letter_breaks;
   int letter_break_count;
+  /* 非 0 时在每个词块的词前面画序号 1、2…10、11…，对应按住 Option 按数字跳块（nova_tree_keys 的 option_digit，
+   * 按块号逐位按：1、0 是第 10 块，1、1 是第 11 块；单按 0 不跳）。由平台按修饰键决定（macOS：只按着 Option 时），
+   * nova_ui_assemble 不填，清零时不画。 */
+  int block_numbers;
 } NovaUIContent;
 
 /* ---- nova_tree 解析 ---- */

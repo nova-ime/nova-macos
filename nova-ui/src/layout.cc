@@ -92,6 +92,9 @@ struct Column {
   std::string chip, share;
   bool has_share;
   bool refined;
+  // 按住 Option 时词前面的序号（1、2…10、11…），空串表示不画。
+  std::string number;
+  double number_width;
   double chip_text_width;
   double badge_width;
   double chip_width;
@@ -408,16 +411,20 @@ class Layout {
     return cell;
   }
 
-  Column Measure(const NovaUIBlock& block, int index, int first_label, bool shows) const {
+  Column Measure(const NovaUIBlock& block, int index, int first_label, bool shows, bool numbered) const {
     Column column;
     column.index = index;
     column.block = &block;
     column.chip = block.word.text ? block.word.text : "";
     column.refined = block.refined != 0;
+    // 按块号原样画（第 10 块是 10），按住 Option 连着按 1、0 跳过去，和画出来的一致。
+    if (numbered) column.number = std::to_string(index + 1);
+    column.number_width = column.number.empty() ? 0 : std::ceil(Width(column.number, NOVA_FONT_LABEL));
     column.chip_text_width = std::ceil(Width(column.chip, NOVA_FONT_BODY));
     column.badge_width = column.refined ? std::ceil(Width(kRefinedBadge, NOVA_FONT_LABEL)) : 0;
     column.chip_width = column.chip_text_width + s_.chip_padding * 2 +
-                        (column.refined ? kBadgeGap + column.badge_width : 0);
+                        (column.refined ? kBadgeGap + column.badge_width : 0) +
+                        (column.number.empty() ? 0 : column.number_width + kLabelGap);
     if (shows) {
       for (int i = 0; i < block.alt_count; i++) column.cells.push_back(MakeAlt(block.alts[i], first_label + i));
     }
@@ -438,7 +445,7 @@ class Layout {
     for (int index = 0; index < content.block_count; index++) {
       const NovaUIBlock& block = content.blocks[index];
       const bool shows = has_focus ? block.focused : block.overview;
-      Column column = Measure(block, index, has_focus ? 1 : label, shows);
+      Column column = Measure(block, index, has_focus ? 1 : label, shows, content.block_numbers != 0);
       if (shows && !has_focus) label += block.alt_count;
       if (tiers.empty() || tier_width + column.chip_width > limit) {
         tiers.emplace_back();
@@ -485,11 +492,16 @@ class Layout {
     AddBox(boxes_, rect, s_.chip_radius, column.block->focused ? NOVA_COLOR_FOCUS : nova_ui_block_color(column.block));
     AddHit(rect, NOVA_ACTION_FOCUS, column.index);
     const NovaUIColor chip_text_color = column.block->focused ? NOVA_COLOR_BLACK : NOVA_COLOR_CHIP_TEXT;
-    AddRun(column.chip, NOVA_FONT_BODY, chip_text_color,
-           x + s_.chip_padding, Baseline(rect, NOVA_FONT_BODY));
+    // 序号画在词前面，词块随之加宽（只在按住 Option 时出现），写法同 ✦ 角标。
+    double text_x = x + s_.chip_padding;
+    if (!column.number.empty()) {
+      AddRun(column.number, NOVA_FONT_LABEL, chip_text_color, text_x, Baseline(rect, NOVA_FONT_LABEL));
+      text_x += column.number_width + kLabelGap;
+    }
+    AddRun(column.chip, NOVA_FONT_BODY, chip_text_color, text_x, Baseline(rect, NOVA_FONT_BODY));
     if (column.refined) {
       AddRun(kRefinedBadge, NOVA_FONT_LABEL, chip_text_color,
-             x + s_.chip_padding + column.chip_text_width + kBadgeGap, Baseline(rect, NOVA_FONT_LABEL));
+             text_x + column.chip_text_width + kBadgeGap, Baseline(rect, NOVA_FONT_LABEL));
     }
     if (column.has_share) {
       const Rect row = tier.R(x, s_.ChipHeight(), column.chip_width, s_.ShareHeight());

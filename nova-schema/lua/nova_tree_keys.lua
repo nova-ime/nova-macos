@@ -2,6 +2,8 @@
 -- 输入框里显示原始字母，光标（nova_cursor 属性，空表示在末尾）可以停在任意字母前后：
 --   ←/→ 逐个字母移动，Option+←/→（Mac）或 Ctrl+←/→（Windows）按音节跳，Tab/Shift+Tab 跳到下一个/上一个词块的末尾，
 --   Home/End 到开头/末尾；这几个动作和下面的 [ ] 用哪组键可以在设置里换，见 nova_hotkeys。
+--   按住 Option 按块号直接跳到第几块：块号从 1 开始，按十进制逐位按，第一位 1…9 立即跳过去，单按 0 不理会；
+--   不松开 Option 接着按数字组成多位数（1、0 是第 10 块，1、1 是第 11 块），最多三位，见 option_digit。
 --   光标在中间时打字插入到光标处，退格删光标前的字母，Delete 删光标后的。
 -- Rime 自己的光标始终在末尾，所以候选总是覆盖整句。光标前一个字母所在的词块是焦点，数字键只选它；
 -- 有焦点时 -/=、,/.（PageUp/PageDown）翻这个词的备选；↓/↑ 把这个词直接换成下一个/上一个备选，
@@ -40,6 +42,8 @@ local UP, DOWN = 0xff52, 0xff54
 local SEMICOLON = 0x3b
 -- Swift 改了 nova_cursor（点击字母或词块）之后发这个键，让树按新光标重画。
 local REFRESH = 0xffd1
+-- 单按 Option 时 Squirrel 发 Alt_L/Alt_R（按下带 Alt，松开带 Release）。
+local ALT_L, ALT_R = 0xffe9, 0xffea
 
 local function clear(ctx)
     ctx:set_property("nova_pins", "")
@@ -63,6 +67,7 @@ local function clear(ctx)
     -- 不清的话，下次打出同一串错的编码，没按空格就去算多打、漏打的改法，第一次空格也直接上屏。
     ctx:set_property("nova_fix_full", "")
     ctx:set_property("nova_list", "")
+    ctx:set_property("nova_jump_digits", "")
 end
 
 -- 没有焦点时翻页是在找树上没有的候选，面板改显示普通列表。第一次按 PageDown 交给 Rime 的话，
@@ -673,6 +678,41 @@ local function jump_block(ctx, blocks, step)
     ctx:refresh_non_confirmed_composition()
 end
 
+-- 按住 Option 按数字（option_digit）：焦点直接放到第 N 块的末尾，和用 Tab 跳到那块一样，之后数字键选它的备选。
+-- 没有这一块时不动。块从左到右数，只数当前这一句（标点暂存的前文不算），和面板上的序号一一对应。
+local function jump_to_block(ctx, blocks, index)
+    local block = blocks[index]
+    if not block then return false end
+    set_cursor(ctx, block.to, true)
+    ctx:refresh_non_confirmed_composition()
+    return true
+end
+
+-- 同一次按住 Option 期间按过的数字记在 nova_jump_digits：`按住的序号:数字`。按住的序号是前端写的属性
+-- nova_option_hold（macOS 见 SquirrelInputController：只按着 Option 时是这次按下的序号，否则为空），每次新按下
+-- Option 都会变，所以松开 Option 或者重新按下时数字从第一位重新开始，不靠 Lua 收到 Option 的松开事件
+-- （小鹤、全拼下后续的字母、退格先被 nova_quanpin 处理，到不了这里）。前端不写这个属性时（序号一直为空），
+-- 只靠这里收到的 Alt_L/Alt_R 按下、松开清空（见 func 开头）。上屏、清空输入时 clear 一并清掉。
+-- 块号和选词序号一样从 1 开始（1、2…10、11…），按十进制逐位输入：
+--   第一位：1…9 立即跳到第 1…9 块（没有这一块时不动，这一位照样记下）；0 不能当第一位，忽略，不跳也不记。
+--   接着按的数字（0…9）：和前面的位组成多位数（1、0 是 10，1、1 是 11，2、0 是 20），有这一块就跳过去，
+--   没有就忽略这个数字，焦点留在原处，前面的位也不变。最多三位。
+local function option_digit(ctx, blocks, digit)
+    local hold = ctx:get_property("nova_option_hold") or ""
+    local saved_hold, digits = (ctx:get_property("nova_jump_digits") or ""):match("^(.-):(%d*)$")
+    if saved_hold ~= hold then digits = "" end
+    if digits == "" then
+        if digit ~= 0 then
+            jump_to_block(ctx, blocks, digit)
+            digits = tostring(digit)
+        end
+    elseif #digits < 3 then
+        local index = tonumber(digits .. digit)
+        if jump_to_block(ctx, blocks, index) then digits = digits .. digit end
+    end
+    ctx:set_property("nova_jump_digits", hold .. ":" .. digits)
+end
+
 -- ↓/↑：把焦点词直接换成下一个/上一个备选。第一次按时记下焦点词的全部备选（nova_focus_alts，
 -- nova_sentences 写的）和其他词当时的样子，之后都按这份记录换：列表不会因为换了词而变，
 -- 第 0 项是原来的词。光标或输入变了就重新开始。
@@ -1069,8 +1109,13 @@ local function edit_action(env, action, step)
 end
 
 local function func(key, env)
-    if not env.enabled or key:release() or key:super() then return 2 end
     local code = key.keycode
+    -- 前端不写 nova_option_hold 时，收到 Option 的按下、松开就清掉多位数的缓冲（见 option_digit）。不吃键。
+    if env.enabled and (code == ALT_L or code == ALT_R)
+        and (env.engine.context:get_property("nova_jump_digits") or "") ~= "" then
+        env.engine.context:set_property("nova_jump_digits", "")
+    end
+    if not env.enabled or key:release() or key:super() then return 2 end
     local ctx = env.engine.context
     -- 光标移动、换焦点块、伸缩、模式切换等用哪组键由设置决定。class 是这个键所在的那组键（分没分给动作都有）。
     local action, step, class = hotkeys.action(key, ctx)
@@ -1103,6 +1148,23 @@ local function func(key, env)
         return 1
     end
     if ctx:get_property("nova_layout_type") == "table" then return 2 end
+    -- Option+数字跳到第 N 块，见 option_digit。插件给 Option+数字绑了动作（action 不为空）时按插件。
+    -- 输入中一律吞掉（包括不理会的 Option+0 和没有这一块的数字）：交给应用的话 macOS 会在正文里打出 ¡™£º 这类符号，输入串却还在；代价是打字中途应用自己的
+    -- Option+数字快捷键收不到。显示普通列表时（翻过页、移过高亮）和 Tab 一样不换焦点。
+    -- 按了别的键（包括插件绑定的 Option+数字），多位数从第一位重新开始。
+    local option_digit_key = not action and key:alt() and not key:ctrl() and not key:shift() and code >= 0x30 and code <= 0x39
+    if not option_digit_key and (ctx:get_property("nova_jump_digits") or "") ~= "" then
+        ctx:set_property("nova_jump_digits", "")
+    end
+    if option_digit_key then
+        local tree = ctx:get_property("nova_tree") or ""
+        local seg = ctx.composition:back()
+        if tree ~= "" and seg and seg.selected_index == 0 and seg.menu and seg.menu:prepare(1) > 0
+            and not list_open(ctx) then
+            option_digit(ctx, (parse_tree(tree)), code - 0x30)
+        end
+        return 1
+    end
     if key:alt() and not class then return 2 end
     if EDIT_KEYS[action] or action == "transpose" or action == "kill_line" or action == "kill_block" then
         edit_action(env, action, step)

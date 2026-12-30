@@ -757,6 +757,60 @@ static void TestRefinedBadge() {
   nova_ui_tree_free(tr);
 }
 
+static void TestBlockNumbers() {
+  // 按住 Option（平台置 block_numbers）时在每个词块的词前面画序号 1、2…10、11…（按住 Option 连着按数字跳块）。
+  // 序号用 LABEL 字体、词块上的字色，词块加宽 ceil(序号宽) + 4（kLabelGap）。不置时和原来逐项相同。
+  std::string tree;
+  for (int i = 0; i < 13; i++) {
+    const std::string word = i == 1 ? "你好" : "我";
+    tree += Line(i == 2 ? "0f" : (i == 3 ? "0r" : "0"), i * 2, i * 2 + 2, "wo", word);
+  }
+  NovaUITree* t = nova_ui_tree_parse(tree.c_str());
+  NovaUIContent plain = ContentFromTree(t);
+  NovaUIContent numbered = plain;
+  numbered.block_numbers = 1;
+  Laid lp(plain, 15, false, false, 2000, false);
+  Laid ln(numbered, 15, false, false, 2000, false);
+  CHECK(lp.v->box_count == 13 && ln.v->box_count == 13);
+  CHECK(lp.v->run_count == 14);       // 13 个词 + ✦
+  CHECK(ln.v->run_count == 14 + 13);  // 每块一个序号
+  CHECK(lp.Run("1") == nullptr && lp.Run("10") == nullptr);
+  CHECK(ln.Run("0") == nullptr);  // 第 10 块画 10，不画 0
+  for (int i = 0; i < 13; i++) {
+    const std::string label = std::to_string(i + 1);
+    const NovaUIRun* r = ln.Run(label.c_str());
+    CHECK(r != nullptr);
+    if (!r) continue;
+    CHECK(r->font == NOVA_FONT_LABEL);
+    CHECK(r->color == (i == 2 ? NOVA_COLOR_BLACK : NOVA_COLOR_CHIP_TEXT));  // 焦点块（第 3 块）上是黑字
+    CHECK_NEAR(r->x, ln.v->boxes[i].rect.x + 8);
+    // 一位数宽 6，两位数宽 12，再加 kLabelGap 4。
+    CHECK_NEAR(ln.v->boxes[i].rect.width - lp.v->boxes[i].rect.width, (i < 9 ? 6 : 12) + 4);
+  }
+  // 词跟在序号后面；✦ 跟在词后面。
+  CHECK_NEAR(ln.Run("你好")->x, ln.v->boxes[1].rect.x + 8 + 6 + 4);
+  CHECK_NEAR(ln.Run("\xE2\x9C\xA6")->x, ln.v->boxes[3].rect.x + 8 + 6 + 4 + 10 + 2);
+  CHECK_NEAR(lp.Run("\xE2\x9C\xA6")->x, lp.v->boxes[3].rect.x + 8 + 10 + 2);
+  // 点击区仍是整个词块，焦点动作和序号无关。
+  CHECK(ln.v->hits[1].action == NOVA_ACTION_FOCUS && ln.v->hits[1].value == 1);
+  CHECK_NEAR(ln.v->hits[1].rect.width, ln.v->boxes[1].rect.width);
+  CHECK(ln.v->hits[12].action == NOVA_ACTION_FOCUS && ln.v->hits[12].value == 12);
+  // 普通列表（没有词块）不受影响。
+  NovaUIContent list = {};
+  list.preedit = "";
+  list.sel_location = -1;
+  list.letters = "";
+  NovaUICandidate cands[] = {{"1", "我", ""}, {"2", "窝", ""}};
+  list.candidates = cands;
+  list.candidate_count = 2;
+  NovaUIContent list_numbered = list;
+  list_numbered.block_numbers = 1;
+  Laid a(list, 15, false, false, 900, false), b(list_numbered, 15, false, false, 900, false);
+  CHECK(a.v->run_count == b.v->run_count && a.v->box_count == b.v->box_count);
+  CHECK_NEAR(a.v->width, b.v->width);
+  nova_ui_tree_free(t);
+}
+
 // 字母行的音节空隙：nova_ui_assemble 按引擎编码切音节，排版时在空隙处让出半个字母宽。
 static std::vector<int> Breaks(const char* input, const std::string& tree, const char* raw = nullptr,
                                const char* map = nullptr) {
@@ -968,6 +1022,7 @@ int main() {
   TestLayoutStatusAndEmpty();
   TestLayoutTree();
   TestRefinedBadge();
+  TestBlockNumbers();
   TestLayoutOverviewAndPage();
   TestLayoutLetters();
   TestLetterBreaks();
