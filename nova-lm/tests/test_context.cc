@@ -81,6 +81,10 @@ static void history_tests(const MixedTokenizer &tok) {
   check(h::normalize_history(U"git ") + U"rebase" == U"git rebase", "retain commit separator");
   check(h::normalize_history(U" \t这个 CUDA\nkernel \u3000L2", false) == U"这个CUDAkernelL2", "legacy strips whitespace");
   check(h::normalize_history(U" \t\r\n\u3000").empty(), "all whitespace history");
+  check(h::trailing_history(U"前文 “API”…—v2", 32, false, true) == U"前文\"API\"...-v2",
+        "legacy context punctuation normalization");
+  check(h::trailing_history(U"前文\t\u3000CUDA\n后", 5, false) == U"CUDA后",
+        "legacy context removes whitespace before applying character window");
   check(h::trailing_history(U"一二 CUDA kernel 后", 9, true) == U"kernel 后", "window skips clipped ASCII word");
   check(h::trailing_history(U"abcde", 3, true).empty(), "omit overlong identifier");
   check(h::trailing_history(U"A B C D", 3, false) == U"BCD", "strip legacy spaces before window");

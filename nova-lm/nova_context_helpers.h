@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mixed_tokenizer.h"
+#include "nova_context_normalization.h"
 #include <algorithm>
 #include <map>
 #include <string>
@@ -23,42 +24,6 @@ inline std::string utf8(const std::u32string &s) {
     }
   }
   return out;
-}
-
-inline bool ascii_word(char32_t c) {
-  return (c >= U'A' && c <= U'Z') || (c >= U'a' && c <= U'z') ||
-         (c >= U'0' && c <= U'9') || c == U'_';
-}
-inline bool horizontal(char32_t c) { return c == U' ' || c == U'\t' || c == U'\u3000'; }
-inline bool whitespace(char32_t c) { return horizontal(c) || c == U'\r' || c == U'\n'; }
-
-// Keep a trailing separator: commits can arrive separately as "git ", "rebase".
-// Also sanitize editor object-replacement (U+FFFC), C0 controls, and zero-width marks from surrounding text.
-inline std::u32string normalize_history(const std::u32string &s, bool mixed = true) {
-  std::u32string out;
-  for (char32_t c : s) {
-    if (whitespace(c) || c == U'\ufffc' || c < 0x20) {
-      if (mixed && !out.empty() && out.back() != U' ') out += U' ';
-    } else if (c == U'\u200b' || c == U'\u200c' || c == U'\u200d' || c == U'\ufeff') {
-      continue;
-    } else out += c;
-  }
-  return out;
-}
-
-// Advance past a clipped identifier, then leading whitespace. A word longer
-// than the window is omitted rather than presented to BPE as a different word.
-inline size_t boundary(const std::u32string &s, size_t from) {
-  if (from && from < s.size() && ascii_word(s[from - 1]) && ascii_word(s[from]))
-    while (from < s.size() && ascii_word(s[from])) ++from;
-  while (from < s.size() && whitespace(s[from])) ++from;
-  return from;
-}
-inline std::u32string trailing_history(const std::u32string &s, size_t chars, bool mixed) {
-  auto text = normalize_history(s, mixed);
-  size_t from = text.size() > chars ? text.size() - chars : 0;
-  if (mixed) from = boundary(text, from);
-  return text.substr(from);
 }
 
 inline std::vector<int> context_tokens(const MixedTokenizer &tok, const std::u32string &history,

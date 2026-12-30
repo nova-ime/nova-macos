@@ -144,6 +144,7 @@
 #endif
 #include "mixed_tokenizer.h"
 #include "nova_context_helpers.h"
+#include "nova_literal.h"
 #if defined(__APPLE__) && defined(NOVA_LM_HAS_ANE)
 #include "ane_tree_lm.h"
 #endif
@@ -1284,10 +1285,13 @@ class NovaLmFilter : public rime::Filter {
       expire_history(ctx, now, false);
       u32string text = decode(ctx->GetCommitText());
       vector<bool> drop(text.size(), false);
-      size_t at = shown_top_.empty() ? u32string::npos : text.rfind(shown_top_);
+      // shown_top_ is one character per syllable; the committed text has the literal runs in it (shown_lits_), which
+      // stay in the context and are never chosen text.
+      const u32string shown_full = shown_lits_.merge(shown_top_);
+      size_t at = shown_top_.empty() ? u32string::npos : text.rfind(shown_full);
       if (drop_orange_ && at != u32string::npos)
         for (auto [a, b] : shown_orange_)
-          for (size_t i = a; i < b; i++) drop[at + i] = true;
+          for (size_t i = a; i < b; i++) drop[at + shown_lits_.full_index(i)] = true;
       // What the user chose explicitly: blocks marked 1, x or w on the last key (shown_picked_), or the whole text when
       // nova_tree_keys commits an alternative the user picked (nova_lm_chosen). Only out-of-lexicon runs inside these go
       // into copy bias and personal memory: decoded runs committed with space are often wrong and would come back.
@@ -1304,7 +1308,7 @@ class NovaLmFilter : public rime::Filter {
       pending_u32_.clear();
       if (at != u32string::npos)
         for (auto [a, b] : shown_picked_)
-          for (size_t i = a; i < b; i++) chosen[at + i] = true;
+          for (size_t i = a; i < b; i++) chosen[at + shown_lits_.full_index(i)] = true;
       reset_transient_state();
       surrounding_new_sentence_ = false;
       begin_commit_undo();
@@ -1468,6 +1472,8 @@ class NovaLmFilter : public rime::Filter {
         translation->Next();
       }
       shown_top_.clear();
+      shown_lits_.clear();
+      lits_.clear();
       shown_orange_.clear();
       shown_picked_.clear();
       if (taken.size() > 1) {
@@ -1583,6 +1589,8 @@ class NovaLmFilter : public rime::Filter {
     last_top_ = prev_top_;
     prev_top_.clear();
     shown_top_.clear();
+    shown_lits_.clear();
+    lits_.clear();
     shown_orange_.clear();
     shown_picked_.clear();
     swaps_ = 0;
@@ -1606,7 +1614,8 @@ class NovaLmFilter : public rime::Filter {
         if (retexted_ && !taken.empty()) {
           auto original = taken[0];
           taken[0] = rime::New<rime::SimpleCandidate>(original->type(), original->start(), original->end(),
-                                                      encode(shown_top_), original->comment(), original->preedit());
+                                                      encode(shown_lits_.merge(shown_top_)), original->comment(),
+                                                      original->preedit());
           // 只打一个词时首选就是词库里的这个词（不是 sentence），换掉它整个候选里就没了
           // （hui 找不到「会」，nova-macos#6）：放回第二位。整句的首选是解码出来的句子，后面还有各个词，照旧换掉。
           if (original->type() != "sentence" && original->text() != taken[0]->text())
@@ -1838,7 +1847,7 @@ class NovaLmFilter : public rime::Filter {
       const size_t n_syl = zrm.size() / 2;
       co.lm.truncate(0);
       int co_root = co.lm.add(-1, co.cls);
-      auto t_hist = context_helpers::trailing_history(history, (size_t)std::max(0, s1_ctx_chars), false);
+      auto t_hist = context_helpers::trailing_history(history, (size_t)std::max(0, s1_ctx_chars), false, true);
       for (char32_t c : t_hist) {
         char32_t lc = (c >= U'A' && c <= U'Z') ? (c + 32) : c;
         auto vit = co.vocab.find(lc);
@@ -2892,6 +2901,7 @@ class NovaLmFilter : public rime::Filter {
     tail_input_.clear();
     tail_saved_ = KeyMemory();
     shown_top_.clear();
+    shown_lits_.clear();
     shown_orange_.clear();
     shown_picked_.clear();
     last_ages_.clear();
@@ -2943,7 +2953,7 @@ class NovaLmFilter : public rime::Filter {
       auto ids = context_helpers::context_tokens(m.tok, context_text(), chars, budget, history_clipped_word_);
       want.insert(want.end(), ids.begin(), ids.end());
     } else {
-      auto text = context_helpers::trailing_history(context_text(), std::min(chars, budget), false);
+      auto text = context_helpers::trailing_history(context_text(), std::min(chars, budget), false, true);
       for (char32_t c : text) want.push_back(token(m, c));
     }
     if (m.lm.has_pinyin_cond() && pinyin_keys && !pinyin_keys->empty()) {
@@ -3376,16 +3386,18 @@ class NovaLmFilter : public rime::Filter {
     }
   }
 
-  // Zero-allocation suffix lookup for (prefix + last_ch) inside run_beam() and score().
-  float suffix_memory_bonus_parts(const u32string &prefix, char32_t last_ch) const {
+  // Zero-allocation suffix lookup for (prefix + last_ch) inside run_beam() and score(). A word may not reach back
+  // before prefix[from] (a literal run sits there, see lits_).
+  float suffix_memory_bonus_parts(const u32string &prefix, char32_t last_ch, size_t from = 0) const {
     if (mem_by_last_.empty() || prefix.empty()) return 0.f;
     auto it = mem_by_last_.find(last_ch);
     if (it == mem_by_last_.end()) return 0.f;
     float best = 0.f;
     const size_t plen = prefix.size();
+    const size_t room = from < plen ? plen - from : 0;
     for (const auto &[w, b] : it->second) {
       const size_t need = w.size() - 1;
-      if (need > plen || b <= best) continue;
+      if (need > room || b <= best) continue;
       bool match = true;
       for (size_t k = 0; k < need; ++k) {
         if (prefix[plen - need + k] != w[k]) { match = false; break; }
@@ -3402,9 +3414,10 @@ class NovaLmFilter : public rime::Filter {
       auto it = mem_by_last_.find(s[k]);
       if (it == mem_by_last_.end()) continue;
       float best = 0.f;
+      const size_t room = k - std::min(k, lits_.word_start(k));  // no word across a literal run
       for (const auto &[w, b] : it->second) {
         const size_t need = w.size() - 1;
-        if (need > k || b <= best) continue;
+        if (need > room || b <= best) continue;
         bool match = true;
         for (size_t j = 0; j < need; ++j) {
           if (s[k - need + j] != w[j]) { match = false; break; }
@@ -3463,8 +3476,19 @@ class NovaLmFilter : public rime::Filter {
     return true;
   }
 
-  // Node of a candidate prefix; adds missing ancestors. -1 when the tree is full.
+  // Node GPT-2 predicts character prefix.size() from: the prefix, with the literal runs (lits_) laid in as fixed
+  // context, including the run right before that character. -1 when the tree is full.
   int node(Model &m, const u32string &prefix) {
+    return raw_node(m, lits_.any_scored() ? lits_.context_of(prefix) : prefix);
+  }
+  // Node of the last character of prefix (what the entity and segmentation heads read): no run after it.
+  int char_node(Model &m, const u32string &prefix) {
+    return raw_node(m, lits_.any_scored() ? lits_.through(prefix) : prefix);
+  }
+
+  // Node of a text the model reads after the context, one token per character; adds missing ancestors. -1 when the
+  // tree is full.
+  int raw_node(Model &m, const u32string &prefix) {
     if (prefix.empty()) return tail_;
     auto it = prefixes_.find(prefix);
     if (it != prefixes_.end()) return it->second;
@@ -3473,7 +3497,7 @@ class NovaLmFilter : public rime::Filter {
       if (id >= 0) prefixes_.emplace(prefix, id);
       return id;
     }
-    int parent = node(m, prefix.substr(0, prefix.size() - 1));
+    int parent = raw_node(m, prefix.substr(0, prefix.size() - 1));
     if (parent < 0) return -1;
     int id = m.lm.add(parent, token(m, prefix.back()));
     if (id >= 0) prefixes_.emplace(prefix, id);
@@ -3633,8 +3657,9 @@ class NovaLmFilter : public rime::Filter {
   }
   // Word-level polyphone reading guard: segments `s` with `m.lexicon` and penalizes any multi-char
   // polyphone word whose dictionary readings do not match the user's typed codes (e.g. 六级 from luji).
-  static float word_reading_penalty(const Model &m, const u32string &s, const u32string *words,
-                                    const vector<string> *keys, const AltMap *alts) {
+  // No word crosses a literal run (lits_): the characters on its two sides were typed apart.
+  float word_reading_penalty(const Model &m, const u32string &s, const u32string *words,
+                             const vector<string> *keys, const AltMap *alts) const {
     if (m.word_readings.empty() || m.lexicon.empty() || !keys || keys->size() != s.size() || s.size() < 2) return 0.f;
     bool has_poly = false;
     for (size_t k = 0; k < s.size(); ++k) {
@@ -3653,6 +3678,7 @@ class NovaLmFilter : public rime::Filter {
       if (dp[i] < -1e29) continue;
       const size_t limit = std::min(n, i + (size_t)4);
       for (size_t j = i + 1; j <= limit; ++j) {
+        if (j - i >= 2 && lits_.word_start(j - 1) > i) break;
         auto it = m.lexicon.find(s.substr(i, j - i));
         double w = (it != m.lexicon.end())
                        ? (std::log((double)it->second) - m.lexicon_log_total)
@@ -3764,10 +3790,12 @@ class NovaLmFilter : public rime::Filter {
   // Adds every proper prefix of the sentences and the current beam; false when the tree is full.
   bool add_all(Model &m, const vector<u32string> &sentences, size_t step) {
     if (m.general) return prepare_general_sentences(m, sentences);
+    // With a literal run before the first character, even the empty prefix has a node of its own.
+    const size_t first = lits_.any_scored() ? 0 : 1;
     for (const auto &s : sentences) {
       if (m.mixed_bpe) {
         if (node(m, s) < 0) return false;
-      } else for (size_t k = 1; k < s.size(); k++)
+      } else for (size_t k = first; k < s.size(); k++)
         if (node(m, s.substr(0, k)) < 0) return false;
     }
     for (const auto &b : beams_[step])
@@ -3785,6 +3813,17 @@ class NovaLmFilter : public rime::Filter {
     for (const auto &[alt_code, pen] : it->second) {
       out += '|';
       out += alt_code;
+    }
+    return out;
+  }
+
+  // beam_step_key, plus the literal run the step reads before its character (see lits_): a step is reused across
+  // keys only while what the model read before it is the same.
+  string step_key(const vector<string> &keys, size_t k, const AltMap &alts) const {
+    string out = beam_step_key(keys[k], alts);
+    if (lits_.any_scored()) {
+      const u32string run = lits_.before(k);
+      if (!run.empty()) out += "\x1e" + encode(run);
     }
     return out;
   }
@@ -4267,7 +4306,7 @@ class NovaLmFilter : public rime::Filter {
     last_beam_width_ = beam_limit;
     vector<string> step_keys;
     step_keys.reserve(keys.size());
-    for (const auto &k : keys) step_keys.push_back(beam_step_key(k, alts));
+    for (size_t k = 0; k < keys.size(); k++) step_keys.push_back(step_key(keys, k, alts));
     size_t step = 0;
     while (step < step_keys.size() && step < beam_keys_.size() && step_keys[step] == beam_keys_[step] &&
            step + 1 < beams_.size())
@@ -4283,7 +4322,7 @@ class NovaLmFilter : public rime::Filter {
         if (node(m, b.text) < 0) return false;
       // ANE benefits from dispatching the independent entity leaf with the
       // final beam nodes. Other backends retain the upstream flush sequence.
-      if (m.lm.is_ane() && step + 1 == keys.size() && entity_sentence && node(m, *entity_sentence) >= 0 &&
+      if (m.lm.is_ane() && step + 1 == keys.size() && entity_sentence && char_node(m, *entity_sentence) >= 0 &&
           entity_flushed)
         *entity_flushed = true;
       m.lm.flush();
@@ -4335,7 +4374,7 @@ class NovaLmFilter : public rime::Filter {
           float s = b.score + m.lm.logp(parent, opt.tok) - opt.pen;
           if (!fixed[step].second) s += reading_w_ * m.reading_lp(*opt.code, opt.c);
           if (!mem_by_last_.empty() && !b.text.empty()) {
-            s += suffix_memory_bonus_parts(b.text, opt.c);
+            s += suffix_memory_bonus_parts(b.text, opt.c, lits_.word_start(step));
           }
           if ((int)next.size() == width && s <= next.back().score) continue;
           u32string text = b.text;
@@ -4390,7 +4429,9 @@ class NovaLmFilter : public rime::Filter {
       while (j < n && tag[j] == kind + 1) j++;
       float least = 1.f;
       for (size_t k = i; k < j; k++) least = std::min(least, conf[k]);
-      if (j - i >= 2 && j - i <= kEntityMax && least >= entity_thr_) names.emplace_back(i, j);
+      bool across = false;  // a literal run inside: not one name
+      for (size_t k = i + 1; k < j; k++) across = across || lits_.cut(k);
+      if (j - i >= 2 && j - i <= kEntityMax && least >= entity_thr_ && !across) names.emplace_back(i, j);
       i = j;
     }
     if (names.empty()) return;
@@ -4533,7 +4574,7 @@ class NovaLmFilter : public rime::Filter {
       vector<float> pr;
       bool ok = true;
       for (size_t k = 1; ok && k <= top.size(); k++) {
-        int id = node(m, top.substr(0, k));
+        int id = char_node(m, top.substr(0, k));
         if (id < 0) ok = false;
         else chain.push_back(id);
       }
@@ -4567,7 +4608,7 @@ class NovaLmFilter : public rime::Filter {
       if (!free_block(blocks[p])) continue;
       size_t q = p;
       while (q + 1 < blocks.size() && free_block(blocks[q + 1]) && !used_bounds.count(blocks[q].fields[2]) &&
-             blocks[q].swapped && blocks[q + 1].swapped)
+             !lits_.cut(blocks[q].b) && blocks[q].swapped && blocks[q + 1].swapped)
         q++;
       bool any = !head_cut.empty();  // the head: the word check below decides
       for (size_t i = p; i <= q; i++) any = any || broken(blocks[i]);
@@ -4694,12 +4735,23 @@ class NovaLmFilter : public rime::Filter {
     // from nova_sentences as alternatives. Passed through as is; GPT-2 does not score it.
     vector<string> typo_lines;
     bool typo_alts = false;
+    // Literal runs (l flag, see nova_literal.h): laid over the sentence as fixed context, never scored; their lines go
+    // back into the tree unchanged, before the block that starts at their place.
+    lits_.clear();
+    vector<std::pair<size_t, string>> literal_lines;  // (character the run stands before, line)
     for (const auto &line : split(tree, '\n')) {
       if (line.empty()) continue;
       Block blk;
       blk.fields = split(line, '\t');
       if (blk.fields.size() < 5) return false;
       const string &flags = blk.fields[0];
+      if (literal::is_literal_flags(flags)) {
+        // A run is zero-width in the input and comes before any typo tail.
+        if (!typo_lines.empty() || blk.fields[1] != blk.fields[2]) return false;
+        lits_.add(top.size(), decode(split(blk.fields[4], '\x1f')[0]));
+        literal_lines.emplace_back(top.size(), line);
+        continue;
+      }
       if (flags.find('t') < flags.find('a')) {
         typo_lines.push_back(line);
         typo_alts = typo_alts || blk.fields.size() > 5;
@@ -4724,6 +4776,29 @@ class NovaLmFilter : public rime::Filter {
       blocks.push_back(std::move(blk));
     }
     if (blocks.empty()) return false;
+    lits_.set_length(top.size());
+    if (lits_.any()) {
+      // Only the character model reads runs as context token by token; Large/Ultra-class models (BPE, hybrid) would
+      // re-tokenize the characters around them. There the decoder's tree stands as it is.
+      if (m.general || m.mixed_bpe || m.bpe_v3 || m.lm.is_hybrid()) {
+        lits_.clear();
+        return false;
+      }
+      // Blocks end where a run starts: no block holds characters of both sides.
+      for (const auto &run : lits_.runs()) {
+        bool edge = run.at == 0 || run.at == top.size();
+        for (const auto &blk : blocks) edge = edge || blk.a == run.at;
+        if (!edge) {
+          lits_.clear();
+          return false;
+        }
+      }
+      // The decoder's sentences carry the runs as typed; scored here without them, one character per syllable.
+      for (auto &sentence : sentences) {
+        u32string chars;
+        if (lits_.strip(sentence, &chars)) sentence = std::move(chars);
+      }
+    }
     // Blocks the user chose (1), narrowed with an aux code (x) or that are learned words (w), as typed: committed,
     // only out-of-lexicon runs inside these go into copy bias and personal memory (see the commit handler).
     vector<std::pair<size_t, size_t>> chosen_spans;
@@ -4741,7 +4816,8 @@ class NovaLmFilter : public rime::Filter {
     // every block is frozen and syllable keys/context/mode are unchanged, so the previous rewritten tree is exact.
     if (!is_idle_now && !rr_sync_now && !repick_frozen_ && typo_lines.empty() && !last_out_tree_.empty() &&
         keys == last_out_keys_ && top == last_out_top_ && blocks.size() == last_out_blocks_ &&
-        alts_prop == last_out_alts_ && overview_prop == last_out_overview_ && history_ == last_out_history_) {
+        alts_prop == last_out_alts_ && overview_prop == last_out_overview_ && history_ == last_out_history_ &&
+        lits_ == last_out_lits_) {
       bool all_plain_frozen = true;
       for (const auto &blk : blocks) {
         if (!blk.frozen || blk.focus || blk.aux || blk.chosen || blk.abbr) {
@@ -4765,6 +4841,7 @@ class NovaLmFilter : public rime::Filter {
         mem_input_ = cur_inp;
         shown_orange_ = last_out_orange_;
         shown_picked_ = chosen_spans;
+        shown_lits_ = lits_;
         retexted_ = !sentences.empty() && shown_top_ != sentences[0];
         return true;
       }
@@ -4781,7 +4858,7 @@ class NovaLmFilter : public rime::Filter {
     }
     rebuild_doc_bias(m);
     prepare(m, nullptr);
-    const size_t est_tokens = m.general ? top.size() * 3 : top.size();
+    const size_t est_tokens = (m.general ? top.size() * 3 : top.size()) + lits_.tokens();
     if (est_tokens + context_.size() + 2 > (size_t)m.lm.max_pos()) return false;
     const u32string given = top;  // the tree's text, before anything here changes it
     // Short inputs (1-2 syllables) with no left context are better served by the dictionary + userdb:
@@ -4914,7 +4991,7 @@ class NovaLmFilter : public rime::Filter {
       for (int attempt = 0;; attempt++) {
         size_t step = 0;
         if (last_beam_width_ >= cur_beam) {
-          while (step < keys.size() && step < beam_keys_.size() && beam_step_key(keys[step], alts) == beam_keys_[step] &&
+          while (step < keys.size() && step < beam_keys_.size() && step_key(keys, step, alts) == beam_keys_[step] &&
                  step + 1 < beams_.size())
             step++;
         }
@@ -4934,7 +5011,7 @@ class NovaLmFilter : public rime::Filter {
       // ANE normally fused the entity leaf into run_beam's final dispatch. A
       // fully reused beam has no dispatch, and other backends follow upstream.
       if (!entity_flushed) {
-        if (entity_sentence) node(m, *entity_sentence);
+        if (entity_sentence) char_node(m, *entity_sentence);
         m.flush();
       }
     }
@@ -4953,7 +5030,7 @@ class NovaLmFilter : public rime::Filter {
     // Single-model dual-mode self-rerank: active typing stays 100% KV-cached causal; on pause (or
     // NOVA_SELF_RERANK=1 / "w_causal,w_py"), re-score top-24 candidates with the SAME model using
     // `[CLS] + ctx + [PY_SEP] + full_zrm + [GEN_SEP]` lookahead + clause-end `0.25 * eos_lp`.
-    if (m.lm.has_pinyin_cond() && !has_rr && !m.general && (int)keys.size() >= 3 && typo_lines.empty()) {
+    if (m.lm.has_pinyin_cond() && !has_rr && !m.general && (int)keys.size() >= 3 && typo_lines.empty() && !lits_.any()) {
       const char *sr_env = getenv("NOVA_SELF_RERANK");
       const bool sr_disabled = sr_env && !strcmp(sr_env, "0");
       const bool sr_force = sr_env && strcmp(sr_env, "0") != 0 && sr_env[0] != '\0';
@@ -5026,7 +5103,8 @@ class NovaLmFilter : public rime::Filter {
     }
     string rr_dbg;
     u32string rr_winner, rr_s1_winner;
-    const bool rr_applied =
+    // The Stage-2 reranker scores whole texts with its own tokenizer; with literal runs the character model decides.
+    const bool rr_applied = !lits_.any() &&
         maybe_rerank_stage2(m, engine_->context(), blocks, top, given, sentences, words, keys, alts, recent,
                             typo_lines.empty(), can_repick, &scored, &rr_winner, &rr_s1_winner, &rr_dbg);
     float best = -INFINITY;
@@ -5220,7 +5298,8 @@ class NovaLmFilter : public rime::Filter {
     // Promote high-confidence standalone 2-syllable fuzzy lexicon words (e.g. zhengde -> 真的,
     // shikao -> 思考, qinkuang -> 情况) when fuzzy algebra is active and GPT-2 overwhelmingly prefers
     // the fuzzy word over Rime's exact-only top choice, while protecting exact lexicon words.
-    if (!can_repick && repick_ && !alts.empty() && keys.size() == 2 && typo_lines.empty() && !m.lexicon.empty()) {
+    if (!can_repick && repick_ && !alts.empty() && keys.size() == 2 && typo_lines.empty() && !m.lexicon.empty() &&
+        !lits_.cut(1)) {
       bool eligible = true;
       for (const auto &blk : blocks) {
         if (blk.chosen || blk.aux || blk.abbr || blk.focus || blk.user || blk.frozen) {
@@ -5290,7 +5369,7 @@ class NovaLmFilter : public rime::Filter {
       vector<float> pr;
       bool ok = true;
       for (size_t k = 1; ok && k <= top.size(); k++) {
-        int id = node(m, top.substr(0, k));
+        int id = char_node(m, top.substr(0, k));
         if (id < 0) ok = false;
         else chain.push_back(id);
       }
@@ -5459,8 +5538,22 @@ class NovaLmFilter : public rime::Filter {
     }
 
     std::ostringstream os, dbg;
+    size_t next_literal = 0;
+    bool first_line = true;
+    auto put_line_break = [&] {
+      if (!first_line) os << '\n';
+      first_line = false;
+    };
+    // Literal lines go back before the block that starts at their place.
+    auto put_literals = [&](size_t upto) {
+      for (; next_literal < literal_lines.size() && literal_lines[next_literal].first <= upto; next_literal++) {
+        put_line_break();
+        os << literal_lines[next_literal].second;
+      }
+    };
     for (size_t i = 0; i < blocks.size(); i++) {
-      if (i) os << '\n';
+      put_literals(blocks[i].a);
+      put_line_break();
       for (size_t k = 0; k < blocks[i].fields.size(); k++) os << (k ? "\t" : "") << blocks[i].fields[k];
       // per block: text=share% ('!' orange, '*' chosen by the user, '^' re-picked, '~' 的/地/得 changed), then /alternative
       dbg << ' ' << encode(top.substr(blocks[i].a, blocks[i].b - blocks[i].a)) << (blocks[i].chosen ? "*" : orange(blocks[i]) ? "!" : "")
@@ -5474,6 +5567,12 @@ class NovaLmFilter : public rime::Filter {
         << (beam_resets_ ? " reset=" + std::to_string(beam_resets_) : "") << " nodes=" << m.lm.size()
         << " sentences=" << scored.size() << rr_dbg;
     if (entity_on) dbg << " ents=" << ent_merged << "/" << ent_split << " ent_ms=" << ent_flush_ms << "+" << ent_ms - ent_flush_ms;
+    if (lits_.any()) {
+      dbg << " literal=";
+      for (size_t i = 0; i < lits_.runs().size(); i++)
+        dbg << (i ? "," : "") << lits_.runs()[i].at << ':' << encode(lits_.runs()[i].text);
+    }
+    put_literals(std::numeric_limits<size_t>::max());
     for (auto &line : typo_lines) {
       rerank_typo(m, line);
       os << '\n' << line;
@@ -5491,6 +5590,7 @@ class NovaLmFilter : public rime::Filter {
     for (const auto &blk : blocks)
       if (blk.mark) last_marks_[blk.fields[1] + ":" + blk.fields[2] + ":" + encode(top.substr(blk.a, blk.b - blk.a))] = blk.mark;
     shown_top_ = top;
+    shown_lits_ = lits_;
     prev_top_ = top;
     last_keys_ = keys;
     mem_input_ = rctx ? rctx->input() : string();
@@ -5510,6 +5610,7 @@ class NovaLmFilter : public rime::Filter {
       last_out_alts_ = alts_prop;
       last_out_overview_ = overview_prop;
       last_out_history_ = history_;
+      last_out_lits_ = lits_;
     } else {
       last_out_tree_.clear();
     }
@@ -5579,6 +5680,8 @@ class NovaLmFilter : public rime::Filter {
   std::chrono::steady_clock::time_point last_commit_time_{};
   // The first sentence of the last key and its orange blocks (offsets into it), for the commit.
   u32string shown_top_;
+  // Literal runs laid over the sentence on this key (rewrite parses them from the tree) and over shown_top_.
+  literal::Layout lits_, shown_lits_;
   vector<std::pair<size_t, size_t>> shown_orange_;
   // The input and first sentence of the last key, and that sentence when this key kept the input.
   string prev_input_;
@@ -5658,6 +5761,7 @@ class NovaLmFilter : public rime::Filter {
   string last_out_tree_, last_out_alts_, last_out_overview_;
   vector<string> last_out_keys_;
   u32string last_out_top_, last_out_history_;
+  literal::Layout last_out_lits_;
   vector<std::pair<size_t, size_t>> last_out_orange_;
   size_t last_out_blocks_ = 0;
 };
