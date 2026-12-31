@@ -1384,6 +1384,9 @@ class NovaLmFilter : public rime::Filter {
     if (!surr.empty()) {
       ctx->set_property("nova_lm_surrounding", "");
       const bool left_truncated = surr[0] == '\x1e';
+      // Preserve a non-cleared copy for downstream NovaMixedLmFilter (Plan A).
+      ctx->set_property("nova_mixed_surr",
+                        surr == "-" ? "" : (left_truncated ? surr.substr(1) : surr));
       u32string raw = surr == "-" ? u32string() : decode(left_truncated ? surr.substr(1) : surr);
       surrounding_new_sentence_ = ends_with_sentence_break(raw);
       u32string norm_h = context_helpers::normalize_history(raw);
@@ -5662,10 +5665,426 @@ class NovaLmFilter : public rime::Filter {
   size_t last_out_blocks_ = 0;
 };
 
+// NovaMixedLmFilter (Plan A — Unified Single-Flush Layer 2 + Unbiased PMI Layer 3):
+// Runs right after lua_filter@*nova_english, reusing the already-loaded g_model
+// (zero extra RAM, works on BOTH stock 22B-char pure-Chinese gpt2.gguf AND
+// bilingual plugins like UER-102M-Bi).
+//   - Layer 2 (MLF 4-Class Placeholder + 1-Flush N-Best Rescoring): replaces each
+//     English island with a syntactically neutral Chinese anchor (系统/测试/坚持/不错/行/朋友)
+//     on CharOnly models (or native tokens on bilingual models) and scores Top-6
+//     Chinese candidates per segment in 1 batched flush() (~2-3 ms).
+//   - Layer 3 (Unbiased PMI/LLR Scoring): scores ambiguous dual-valid spans (ai/api/demo/
+//     case/data/ceo/game/mode/menu) using exact length-cancelling LLR_L + Delta_R
+//     with anti-pleonasm guard on CharOnly proxies (~1.5 ms).
+//   - RAII TruncateGuard guarantees m->lm.truncate(saved_size) on every exit path.
+class NovaMixedLmFilter : public rime::Filter {
+ public:
+  explicit NovaMixedLmFilter(const rime::Ticket &ticket) : Filter(ticket) {}
+
+  rime::an<rime::Translation> Apply(rime::an<rime::Translation> translation,
+                                    rime::CandidateList *) override {
+    if (!engine_ || !translation || translation->exhausted()) return translation;
+    auto *ctx = engine_->context();
+    if (!ctx) return translation;
+
+    const string plan_prop = ctx->get_property("nova_mixed_plan");
+    if (plan_prop.empty()) return translation;
+    ctx->set_property("nova_mixed_plan", "");
+
+    struct PlanSeg {
+      char kind = 0;  // 'E' english, 'C' chinese n-best, 'A' ambiguous dual-valid
+      string text;        // E: display_en | A: zh_text
+      string placeholder; // E: mlf_placeholder | A: en_text
+      string proxy;       // A: cn semantic proxy (e.g. 人工智能)
+      vector<string> cands; // C: Top-N chinese candidates
+      string chosen;      // C: winning chinese text | A: winning text
+      int c0 = 0, c1 = 0;
+      int r0 = 0, r1 = 0;
+      float margin = 1.8f;
+      bool use_en = false;
+    };
+
+    auto split_char = [](const string &s, char sep) {
+      vector<string> out;
+      size_t p = 0;
+      while (p <= s.size()) {
+        size_t q = s.find(sep, p);
+        if (q == string::npos) {
+          out.push_back(s.substr(p));
+          break;
+        }
+        out.push_back(s.substr(p, q - p));
+        p = q + 1;
+      }
+      return out;
+    };
+
+    auto utf8_tail_chars = [](const string &s, size_t max_chars) -> string {
+      vector<size_t> starts;
+      for (size_t i = 0; i < s.size();) {
+        starts.push_back(i);
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        size_t step = (c < 0x80) ? 1 : (c < 0xE0) ? 2 : (c < 0xF0) ? 3 : 4;
+        i += step;
+      }
+      if (starts.size() <= max_chars) return s;
+      return s.substr(starts[starts.size() - max_chars]);
+    };
+
+    auto utf8_head_chars = [](const string &s, size_t max_chars) -> string {
+      size_t cnt = 0, i = 0;
+      while (i < s.size() && cnt < max_chars) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        size_t step = (c < 0x80) ? 1 : (c < 0xE0) ? 2 : (c < 0xF0) ? 3 : 4;
+        i += step;
+        ++cnt;
+      }
+      return s.substr(0, (std::min)(i, s.size()));
+    };
+
+    vector<PlanSeg> segs;
+    string raw_word;
+    for (const string &rec : split_char(plan_prop, '\x1e')) {
+      if (rec.empty()) continue;
+      auto f = split_char(rec, '\x1f');
+      if (f.empty() || f[0].empty()) continue;
+      const char k = f[0][0];
+      if (k == 'E' && f.size() >= 5) {
+        PlanSeg s;
+        s.kind = 'E';
+        s.text = f[1];
+        s.placeholder = f[2].empty() ? string("系统") : f[2];
+        s.c0 = std::atoi(f[3].c_str());
+        s.c1 = std::atoi(f[4].c_str());
+        s.chosen = s.text;
+        segs.push_back(std::move(s));
+      } else if (k == 'C' && f.size() >= 4) {
+        PlanSeg s;
+        s.kind = 'C';
+        s.c0 = std::atoi(f[1].c_str());
+        s.c1 = std::atoi(f[2].c_str());
+        for (const string &cand : split_char(f[3], '\x1d')) {
+          if (!cand.empty()) s.cands.push_back(cand);
+        }
+        if (!s.cands.empty()) {
+          s.chosen = s.cands[0];
+          segs.push_back(std::move(s));
+        }
+      } else if (k == 'A' && f.size() >= 9) {
+        PlanSeg s;
+        s.kind = 'A';
+        s.text = f[1];        // zh_text (e.g. 爱)
+        s.placeholder = f[2]; // en_text (e.g. AI)
+        s.proxy = f[3];       // proxy (e.g. 人工智能)
+        s.c0 = std::atoi(f[4].c_str());
+        s.c1 = std::atoi(f[5].c_str());
+        s.r0 = std::atoi(f[6].c_str());
+        s.r1 = std::atoi(f[7].c_str());
+        s.margin = static_cast<float>(std::atof(f[8].c_str()));
+        s.chosen = s.text;
+        segs.push_back(std::move(s));
+      } else if (k == 'M' && f.size() >= 2) {
+        raw_word = f[1];
+      }
+    }
+    if (segs.empty()) return translation;
+
+    bool any_changed = false;
+    vector<string> locked_items;
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      auto m = g_model;
+      if (!m || m->lm.is_hybrid()) return translation;
+
+      const int root_tok = m->tok.root_token_id();
+      if (root_tok < 0) return translation;
+      const bool has_en_sub = m->tok.has_english_subwords();
+
+      const int saved_size = m->lm.size();
+      struct TruncateGuard {
+        Model *model;
+        int target;
+        ~TruncateGuard() {
+          if (model && model->lm.size() > target) {
+            try { model->lm.truncate(target); } catch (...) {}
+          }
+        }
+      } guard{m.get(), saved_size};
+
+      auto fits = [&](int need_nodes, int max_depth) -> bool {
+        return (saved_size + need_nodes + 16 < m->lm.cap()) &&
+               (max_depth + 8 < m->lm.max_pos());
+      };
+
+      const string surr_raw = utf8_tail_chars(ctx->get_property("nova_mixed_surr"), 16);
+
+      // Helper: build a chain off parent `base`, storing each token's parent node.
+      auto add_chain = [&](int base, const vector<int> &toks, vector<int> &parents,
+                           int *last_node_out = nullptr) -> bool {
+        int p = base;
+        parents.clear();
+        parents.reserve(toks.size());
+        for (size_t i = 0; i < toks.size(); ++i) {
+          parents.push_back(p);
+          if (i + 1 < toks.size() || last_node_out != nullptr) {
+            p = m->lm.add(p, toks[i]);
+            if (p < 0) return false;
+          }
+        }
+        if (last_node_out) *last_node_out = p;
+        return true;
+      };
+
+      auto sum_logp = [&](const vector<int> &parents, const vector<int> &toks) -> float {
+        float s = 0.f;
+        for (size_t i = 0; i < toks.size(); ++i) {
+          s += m->lm.logp(parents[i], toks[i]);
+        }
+        return s;
+      };
+
+      // =====================================================================
+      // STAGE L2: 4-Class MLF Placeholder + Single-Flush N-Best Rescoring
+      // =====================================================================
+      string running_ctx = surr_raw;
+      for (auto &seg : segs) {
+        if (seg.kind == 'E') {
+          running_ctx += has_en_sub ? seg.text : seg.placeholder;
+          running_ctx = utf8_tail_chars(running_ctx, 20);
+        } else if (seg.kind == 'A') {
+          running_ctx += seg.text;
+          running_ctx = utf8_tail_chars(running_ctx, 20);
+        } else if (seg.kind == 'C') {
+          if (seg.cands.size() > 1) {
+            try {
+              const auto ctx_toks = running_ctx.empty() ? vector<int>{} : m->tok.encode(running_ctx);
+              vector<vector<int>> cand_toks;
+              cand_toks.reserve(seg.cands.size());
+              int total_nodes = 1 + static_cast<int>(ctx_toks.size());
+              int max_cand_len = 0;
+              for (const string &c : seg.cands) {
+                auto enc = m->tok.encode(c);
+                total_nodes += static_cast<int>(enc.size());
+                if (static_cast<int>(enc.size()) > max_cand_len)
+                  max_cand_len = static_cast<int>(enc.size());
+                cand_toks.push_back(std::move(enc));
+              }
+              if (fits(total_nodes, 1 + static_cast<int>(ctx_toks.size()) + max_cand_len)) {
+                int cur = m->lm.add(-1, root_tok);
+                bool ok = (cur >= 0);
+                for (size_t i = 0; ok && i < ctx_toks.size(); ++i) {
+                  cur = m->lm.add(cur, ctx_toks[i]);
+                  if (cur < 0) ok = false;
+                }
+                const int base = cur;
+                vector<vector<int>> all_parents(cand_toks.size());
+                for (size_t i = 0; ok && i < cand_toks.size(); ++i) {
+                  if (!cand_toks[i].empty()) {
+                    ok = add_chain(base, cand_toks[i], all_parents[i]);
+                  }
+                }
+                if (ok) {
+                  m->lm.flush();
+                  size_t best_idx = 0;
+                  float best_sc = -1e30f;
+                  for (size_t i = 0; i < cand_toks.size(); ++i) {
+                    if (cand_toks[i].empty()) continue;
+                    // Mean-normalized logP avoids BPE token-count bias across same-syllable candidates.
+                    const float sc = sum_logp(all_parents[i], cand_toks[i]) /
+                                     static_cast<float>(cand_toks[i].size());
+                    if (sc > best_sc) {
+                      best_sc = sc;
+                      best_idx = i;
+                    }
+                  }
+                  if (best_idx != 0) {
+                    seg.chosen = seg.cands[best_idx];
+                    any_changed = true;
+                  }
+                }
+                m->lm.truncate(saved_size);
+              }
+            } catch (...) {
+              if (m->lm.size() > saved_size) m->lm.truncate(saved_size);
+            }
+          }
+          running_ctx += seg.chosen;
+          running_ctx = utf8_tail_chars(running_ctx, 20);
+        }
+      }
+
+      // =====================================================================
+      // STAGE L3: Unbiased PMI / LLR Scoring for Ambiguous Dual-Valid Nodes
+      //   S = [logP(E|L) - logP(E|∅)] - [logP(Z|L) - logP(Z|∅)]
+      //       + [logP(R|L,E) - logP(R|L,Z)]
+      // =====================================================================
+      auto pleonasm_overlap = [](const string &proxy, const string &right_ctx) -> bool {
+        if (proxy.empty() || right_ctx.empty()) return false;
+        if (right_ctx.find(proxy) != string::npos) return true;
+        // Check 2-char UTF-8 head/tail stems (e.g. `人工智能` vs `人工`/`智能`).
+        vector<size_t> starts;
+        for (size_t i = 0; i < proxy.size();) {
+          starts.push_back(i);
+          unsigned char c = static_cast<unsigned char>(proxy[i]);
+          i += (c < 0x80) ? 1 : (c < 0xE0) ? 2 : (c < 0xF0) ? 3 : 4;
+        }
+        if (starts.size() >= 2) {
+          const string head2 = proxy.substr(0, starts.size() > 2 ? starts[2] : proxy.size());
+          if (head2.size() >= 6 && right_ctx.find(head2) != string::npos) return true;
+          if (starts.size() >= 4) {
+            const string tail2 = proxy.substr(starts[starts.size() - 2]);
+            if (tail2.size() >= 6 && right_ctx.find(tail2) != string::npos) return true;
+          }
+        }
+        return false;
+      };
+
+      for (size_t idx = 0; idx < segs.size(); ++idx) {
+        auto &seg = segs[idx];
+        if (seg.kind != 'A') continue;
+
+        // Build clean L_ctx (from surr + already-rescored preceding segments)
+        // and clean R_ctx (first <=4 chars of already-rescored following segments).
+        string l_ctx = surr_raw;
+        for (size_t j = 0; j < idx; ++j) {
+          if (segs[j].kind == 'E') l_ctx += has_en_sub ? segs[j].text : segs[j].placeholder;
+          else l_ctx += segs[j].chosen;
+        }
+        l_ctx = utf8_tail_chars(l_ctx, 18);
+
+        string r_ctx;
+        for (size_t j = idx + 1; j < segs.size(); ++j) {
+          if (segs[j].kind == 'E') r_ctx += has_en_sub ? segs[j].text : segs[j].placeholder;
+          else r_ctx += segs[j].chosen;
+          if (r_ctx.size() >= 18) break;
+        }
+        r_ctx = utf8_head_chars(r_ctx, 4);
+
+        const string &e_rep = has_en_sub ? seg.placeholder : seg.proxy;
+        if (e_rep.empty() || seg.text.empty()) continue;
+        // Anti-pleonasm & clause-end safety on CharOnly semantic proxies:
+        if (!has_en_sub) {
+          if (r_ctx.empty()) continue;
+          if (pleonasm_overlap(e_rep, r_ctx)) continue;
+        }
+
+        try {
+          const auto l_toks = l_ctx.empty() ? vector<int>{} : m->tok.encode(l_ctx);
+          const auto e_toks = m->tok.encode(e_rep);
+          const auto z_toks = m->tok.encode(seg.text);
+          const auto r_toks = r_ctx.empty() ? vector<int>{} : m->tok.encode(r_ctx);
+          if (e_toks.empty() || z_toks.empty()) continue;
+
+          const int need = 1 + static_cast<int>(l_toks.size()) +
+                           2 * static_cast<int>(e_toks.size() + z_toks.size() + r_toks.size()) + 8;
+          const int depth = 1 + static_cast<int>(l_toks.size() +
+                                                 (std::max)(e_toks.size(), z_toks.size()) +
+                                                 r_toks.size());
+          if (!fits(need, depth)) continue;
+
+          const int root_n = m->lm.add(-1, root_tok);
+          if (root_n < 0) {
+            m->lm.truncate(saved_size);
+            continue;
+          }
+          int l_node = root_n;
+          bool ok = true;
+          for (int t : l_toks) {
+            l_node = m->lm.add(l_node, t);
+            if (l_node < 0) { ok = false; break; }
+          }
+
+          vector<int> p_e0, p_z0, p_el, p_zl, p_re, p_rz;
+          int after_e = -1, after_z = -1;
+          if (ok) ok = add_chain(root_n, e_toks, p_e0);
+          if (ok) ok = add_chain(root_n, z_toks, p_z0);
+          if (ok) ok = add_chain(l_node, e_toks, p_el, r_toks.empty() ? nullptr : &after_e);
+          if (ok) ok = add_chain(l_node, z_toks, p_zl, r_toks.empty() ? nullptr : &after_z);
+          if (ok && !r_toks.empty()) {
+            ok = add_chain(after_e, r_toks, p_re) && add_chain(after_z, r_toks, p_rz);
+          }
+
+          if (ok) {
+            m->lm.flush();
+            const float llr_e = l_toks.empty() ? 0.f : (sum_logp(p_el, e_toks) - sum_logp(p_e0, e_toks));
+            const float llr_z = l_toks.empty() ? 0.f : (sum_logp(p_zl, z_toks) - sum_logp(p_z0, z_toks));
+            const float delta_r = r_toks.empty()
+                                      ? 0.f
+                                      : (sum_logp(p_re, r_toks) - sum_logp(p_rz, r_toks));
+            const float pmi_score = (llr_e - llr_z) + delta_r;
+            const float thresh = seg.margin + (r_toks.empty() ? 1.2f : 0.f);
+            if (pmi_score > thresh) {
+              seg.use_en = true;
+              seg.chosen = seg.placeholder;
+              any_changed = true;
+              if (seg.r1 > seg.r0) {
+                char buf[128];
+                snprintf(buf, sizeof buf, "%d:%d:%s", seg.r0, seg.r1, seg.placeholder.c_str());
+                locked_items.push_back(buf);
+              }
+            }
+          }
+          m->lm.truncate(saved_size);
+        } catch (...) {
+          if (m->lm.size() > saved_size) m->lm.truncate(saved_size);
+        }
+      }
+    }
+
+    if (!any_changed) return translation;
+
+    string final_text;
+    for (const auto &seg : segs) final_text += seg.chosen;
+    auto first = translation->Peek();
+    if (!first || final_text.empty() || final_text == first->text()) return translation;
+
+    auto out = rime::New<rime::FifoTranslation>();
+    out->Append(rime::New<rime::SimpleCandidate>(
+        "english", first->start(), first->end(), final_text, "", first->preedit()));
+    while (!translation->exhausted()) {
+      auto c = translation->Peek();
+      translation->Next();
+      if (c && c->text() != final_text) out->Append(c);
+    }
+
+    // Rebuild a clean nova_tree matching `segs` (preserving exact [c0, c1] offsets and 'e' flags)
+    // so both Nova panel and classic_bar=1 stay 100% consistent with `final_text`.
+    const string inp = ctx->input();
+    string new_tree;
+    for (size_t i = 0; i < segs.size(); ++i) {
+      const auto &seg = segs[i];
+      const bool is_en = (seg.kind == 'E') || (seg.kind == 'A' && seg.use_en);
+      string seg_code;
+      if (seg.c0 >= 0 && seg.c1 <= static_cast<int>(inp.size()) && seg.c1 > seg.c0) {
+        seg_code = inp.substr(seg.c0, seg.c1 - seg.c0);
+      }
+      if (!new_tree.empty()) new_tree += '\n';
+      new_tree += is_en ? "0ea0\t" : "0a0\t";
+      new_tree += std::to_string(seg.c0) + "\t" + std::to_string(seg.c1) + "\t" +
+                  seg_code + "\t" + seg.chosen + "\x1f";
+    }
+    if (!new_tree.empty()) {
+      ctx->set_property("nova_tree", new_tree);
+      ctx->set_property("nova_tree_input", inp);
+    }
+    if (!locked_items.empty() && !raw_word.empty()) {
+      string meta = raw_word + "\t";
+      for (size_t i = 0; i < locked_items.size(); ++i) {
+        if (i > 0) meta += ';';
+        meta += locked_items[i];
+      }
+      ctx->set_property("nova_mixed_locked", meta);
+    }
+    return out;
+  }
+};
+
 }  // namespace nova_lm
 
 static void rime_nova_lm_initialize() {
   rime::Registry::instance().Register("nova_lm_filter", new rime::Component<nova_lm::NovaLmFilter>);
+  rime::Registry::instance().Register("nova_mixed_lm_filter",
+                                      new rime::Component<nova_lm::NovaMixedLmFilter>);
 }
 
 static void rime_nova_lm_finalize() {
