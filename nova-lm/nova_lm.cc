@@ -5860,7 +5860,8 @@ class NovaMixedLmFilter : public rime::Filter {
               const auto ctx_toks = running_ctx.empty() ? vector<int>{} : m->tok.encode(running_ctx);
               vector<vector<int>> cand_toks;
               cand_toks.reserve(seg.cands.size());
-              int total_nodes = 1 + static_cast<int>(ctx_toks.size());
+              const int nl_len = static_cast<int>(m->nl_toks.size());
+              int total_nodes = 1 + nl_len + static_cast<int>(ctx_toks.size());
               int max_cand_len = 0;
               for (const string &c : seg.cands) {
                 auto enc = m->tok.encode(c);
@@ -5869,9 +5870,13 @@ class NovaMixedLmFilter : public rime::Filter {
                   max_cand_len = static_cast<int>(enc.size());
                 cand_toks.push_back(std::move(enc));
               }
-              if (fits(total_nodes, 1 + static_cast<int>(ctx_toks.size()) + max_cand_len)) {
+              if (fits(total_nodes, 1 + nl_len + static_cast<int>(ctx_toks.size()) + max_cand_len)) {
                 int cur = m->lm.add(-1, root_tok);
                 bool ok = (cur >= 0);
+                for (size_t i = 0; ok && i < m->nl_toks.size(); ++i) {
+                  cur = m->lm.add(cur, m->nl_toks[i]);
+                  if (cur < 0) ok = false;
+                }
                 for (size_t i = 0; ok && i < ctx_toks.size(); ++i) {
                   cur = m->lm.add(cur, ctx_toks[i]);
                   if (cur < 0) ok = false;
@@ -5889,9 +5894,9 @@ class NovaMixedLmFilter : public rime::Filter {
                   float best_sc = -1e30f;
                   for (size_t i = 0; i < cand_toks.size(); ++i) {
                     if (cand_toks[i].empty()) continue;
-                    // Mean-normalized logP avoids BPE token-count bias across same-syllable candidates.
-                    const float sc = sum_logp(all_parents[i], cand_toks[i]) /
-                                     static_cast<float>(cand_toks[i].size());
+                    // Exact joint logP (do NOT divide by BPE token count: multi-char BPE words
+                    // on Qwen3/general-BPE have fewer tokens and higher entropy per token!).
+                    const float sc = sum_logp(all_parents[i], cand_toks[i]);
                     if (sc > best_sc) {
                       best_sc = sc;
                       best_idx = i;
@@ -5975,20 +5980,26 @@ class NovaMixedLmFilter : public rime::Filter {
           const auto r_toks = r_ctx.empty() ? vector<int>{} : m->tok.encode(r_ctx);
           if (e_toks.empty() || z_toks.empty()) continue;
 
-          const int need = 1 + static_cast<int>(l_toks.size()) +
+          const int nl_len = static_cast<int>(m->nl_toks.size());
+          const int need = 1 + nl_len + static_cast<int>(l_toks.size()) +
                            2 * static_cast<int>(e_toks.size() + z_toks.size() + r_toks.size()) + 8;
-          const int depth = 1 + static_cast<int>(l_toks.size() +
+          const int depth = 1 + nl_len + static_cast<int>(l_toks.size() +
                                                  (std::max)(e_toks.size(), z_toks.size()) +
                                                  r_toks.size());
           if (!fits(need, depth)) continue;
 
-          const int root_n = m->lm.add(-1, root_tok);
-          if (root_n < 0) {
+          int root_n = m->lm.add(-1, root_tok);
+          bool ok = (root_n >= 0);
+          for (int t : m->nl_toks) {
+            if (!ok) break;
+            root_n = m->lm.add(root_n, t);
+            if (root_n < 0) ok = false;
+          }
+          if (!ok) {
             m->lm.truncate(saved_size);
             continue;
           }
           int l_node = root_n;
-          bool ok = true;
           for (int t : l_toks) {
             l_node = m->lm.add(l_node, t);
             if (l_node < 0) { ok = false; break; }
