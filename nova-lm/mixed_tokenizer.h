@@ -114,6 +114,15 @@ class MixedTokenizer {
       initialize_general(merges);
     } else {
       initialize(merges);
+      if (kind_ == TokenizerKind::CharOnly && model == "bert") {
+        bool has_wp_sub = false, has_ascii_word = false;
+        for (const auto &t : tokens_) {
+          if (t.size() > 2 && t[0] == '#' && t[1] == '#') has_wp_sub = true;
+          else if (t.size() >= 2 && ascii_run(t)) has_ascii_word = true;
+          if (has_wp_sub && has_ascii_word) break;
+        }
+        wordpiece_ = has_wp_sub && has_ascii_word;
+      }
     }
     types_ = std::move(types);
     auto special = [&](const char *key, int fallback) {
@@ -142,6 +151,10 @@ class MixedTokenizer {
   int bos_token_id() const { return bos_; }
   // True only for the Nova mixed ASCII-identifier BPE kind (the filter's "mixed" flag).
   bool has_bpe() const { return kind_ == TokenizerKind::MixedAsciiBpe && !ranks_.empty(); }
+  bool has_wordpiece() const { return wordpiece_; }
+  bool has_english_subwords() const {
+    return wordpiece_ || kind_ != TokenizerKind::CharOnly;
+  }
   TokenizerKind kind() const { return kind_; }
   bool is_general_bpe() const {
     return kind_ == TokenizerKind::ByteLevelBpe || kind_ == TokenizerKind::SentencePiece;
@@ -170,7 +183,11 @@ class MixedTokenizer {
       if (ascii(chars[i])) {
         size_t end = i + 1;
         while (end < chars.size() && ascii(chars[end])) ++end;
-        bpe(chars, i, end, result);
+        if (wordpiece_) {
+          encode_wordpiece_run(chars, i, end, result);
+        } else {
+          bpe(chars, i, end, result);
+        }
         i = end;
       } else {
         std::string c = chars[i++];
@@ -250,11 +267,52 @@ class MixedTokenizer {
     }
     for (size_t i = 0; i < n; ++i) if (alive[i]) out.push_back(lookup(symbols[i]));
   }
+  void encode_wordpiece_run(const std::vector<std::string> &chars, size_t start, size_t end,
+                            std::vector<int> &out) const {
+    // Lowercase ASCII run (matches UER / BERT WordPiece bilingual training).
+    std::string word;
+    word.reserve(end - start);
+    for (size_t i = start; i < end; ++i) {
+      char c = chars[i][0];
+      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+      word.push_back(c);
+    }
+    int full_id = token_id(word);
+    if (full_id >= 0) {
+      out.push_back(full_id);
+      return;
+    }
+    size_t pos = 0;
+    const size_t n = word.size();
+    while (pos < n) {
+      int best_id = -1;
+      size_t best_end = pos;
+      for (size_t j = n; j > pos; --j) {
+        std::string piece = (pos == 0) ? word.substr(pos, j - pos)
+                                       : ("##" + word.substr(pos, j - pos));
+        int id = token_id(piece);
+        if (id >= 0) {
+          best_id = id;
+          best_end = j;
+          break;
+        }
+      }
+      if (best_id < 0) {
+        // Fallback to single character token or [UNK]
+        best_id = lookup(word.substr(pos, 1));
+        best_end = pos + 1;
+      }
+      out.push_back(best_id);
+      pos = best_end;
+    }
+  }
+
   std::vector<std::string> tokens_;
   std::map<std::string, int> ids_;
   std::map<std::pair<std::string, std::string>, size_t> ranks_;
   int unknown_ = -1, bos_ = -1, eos_ = -1;
   TokenizerKind kind_ = TokenizerKind::CharOnly;
+  bool wordpiece_ = false;
   std::string pre_;
   bool add_space_prefix_ = true;
   std::vector<float> scores_;

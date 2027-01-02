@@ -78,6 +78,8 @@ engine:
     - nova_lm_filter
     # 中英混输：中文解得不好时英文当首选，不然排第 2 位。要在 GPT-2 之后，看的是最终的首选。
     - lua_filter@*nova_english
+    # 单脑中英混排神经重排与去偏置 PMI 撞词消歧（Layer-2/Layer-3），见 nova-lm/nova_lm.cc。
+    - nova_mixed_lm_filter
     # 单字组词学到的词（lua/nova_pairs.lua）排第 2 位。要在 GPT-2 之后：它会重写树里的备选。
     - lua_filter@*nova_pairs_filter
     - lua_filter@*nova_hooks*filter
